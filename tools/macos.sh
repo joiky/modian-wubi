@@ -18,7 +18,7 @@ cp crates/macos/Info.plist "$contents/"
 cp LICENSE data/*.txt "$contents/Resources/"
 sips -s format png -z 18 18 assets/brand.ico --out "$contents/Resources/Menu.png"
 sips -s format icns assets/app.ico --out "$contents/Resources/App.icns"
-clang -O2 -fobjc-arc crates/macos/main.m "${CARGO_TARGET_DIR:-target}/release/libmodian_macos.a" \
+clang -O2 -fobjc-arc crates/macos/main.m crates/macos/Panel.m crates/macos/Settings.m "${CARGO_TARGET_DIR:-target}/release/libmodian_macos.a" \
     -framework Cocoa -framework InputMethodKit -framework QuartzCore -o "$contents/MacOS/ModianWubi"
 clang -O2 -fobjc-arc crates/macos/register.m -framework Carbon -framework Foundation -o dist/register
 codesign --force --sign - "$app"

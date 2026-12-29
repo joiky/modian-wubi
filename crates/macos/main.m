@@ -1,13 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <InputMethodKit/InputMethodKit.h>
-#include <stdbool.h>
-
-typedef struct Session Session;
-extern Session *md_new(int scheme);
-extern void md_free(Session *);
-extern bool md_prepare(Session *, uint16_t, bool);
-extern const char *md_output(Session *, size_t);
-extern void md_accept(Session *);
+#import "Panel.h"
 
 static const NSRange current = {NSNotFound, NSNotFound};
 
@@ -17,7 +10,7 @@ static const NSRange current = {NSNotFound, NSNotFound};
 @implementation ModianController {
     Session *_session;
     NSPanel *_panel;
-    NSTextField *_label;
+    MDPanelView *_view;
     BOOL _marked, _writing;
     NSInteger _scheme;
 }
@@ -27,7 +20,8 @@ static const NSRange current = {NSNotFound, NSNotFound};
 - (void)resetSession {
     md_free(_session);
     _scheme = [NSUserDefaults.standardUserDefaults integerForKey:@"scheme"];
-    _session = md_new((int)_scheme);
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    _session = md_new((int)_scheme, [prefs integerForKey:@"count"], [prefs boolForKey:@"hints"]);
     [_panel orderOut:nil];
 }
 
@@ -64,16 +58,22 @@ static const NSRange current = {NSNotFound, NSNotFound};
         item.tag = index;
         item.state = index == _scheme ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *settings = [menu addItemWithTitle:@"皮肤与外观…" action:@selector(openSettings:) keyEquivalent:@""];
+    settings.target = self;
     return menu;
 }
+
+- (void)openSettings:(id)sender { MDShowSettings(); }
+- (void)showPreferences:(id)sender { MDShowSettings(); }
 
 - (void)changeScheme:(NSMenuItem *)item {
     [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:@"scheme"];
     [self commitComposition:self.client];
 }
 
-- (void)showPanel:(NSString *)text client:(id<IMKTextInput>)client {
-    if (!text.length) {
+- (void)showPanel:(id<IMKTextInput>)client {
+    if (!md_page(_session).visible) {
         [_panel orderOut:nil];
         return;
     }
@@ -84,24 +84,17 @@ static const NSRange current = {NSNotFound, NSNotFound};
         _panel.level = NSPopUpMenuWindowLevel;
         _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                     NSWindowCollectionBehaviorFullScreenAuxiliary;
-        _panel.ignoresMouseEvents = YES;
+        _panel.acceptsMouseMovedEvents = YES;
         _panel.hidesOnDeactivate = NO;
         _panel.opaque = NO;
         _panel.backgroundColor = NSColor.clearColor;
         _panel.hasShadow = YES;
-        NSVisualEffectView *view = [NSVisualEffectView new];
-        view.material = NSVisualEffectMaterialPopover;
-        view.state = NSVisualEffectStateActive;
-        view.wantsLayer = YES;
-        view.layer.cornerRadius = 10;
-        view.layer.masksToBounds = YES;
-        _panel.contentView = view;
-        _label = [NSTextField labelWithString:@""];
-        _label.usesSingleLineMode = NO;
-        _label.maximumNumberOfLines = 0;
-        _label.font = [NSFont systemFontOfSize:17];
-        [view addSubview:_label];
+        _view = [MDPanelView new];
+        __weak ModianController *weakSelf = self;
+        _view.choose = ^(NSInteger i) { [weakSelf chooseItem:i]; };
+        _panel.contentView = _view;
     }
+    [_view loadSession:_session];
     NSRect caret = NSZeroRect;
     [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
     if (NSIsEmptyRect(caret) && caret.size.height <= 0)
@@ -110,16 +103,16 @@ static const NSRange current = {NSNotFound, NSNotFound};
     for (NSScreen *s in NSScreen.screens)
         if (NSPointInRect(caret.origin, s.frame)) screen = s;
     NSRect bounds = NSInsetRect(screen.visibleFrame, 4, 4);
-    _label.stringValue = text;
-    NSSize size = [text sizeWithAttributes:@{NSFontAttributeName:_label.font}];
-    CGFloat width = MIN(NSWidth(bounds), MAX(155, ceil(size.width)+36));
-    CGFloat height = MIN(NSHeight(bounds), ceil(size.height)+22);
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSSize size = [_view measure:NSWidth(bounds) size:[prefs integerForKey:@"fontSize"]
+                       vertical:[prefs boolForKey:@"vertical"]];
+    CGFloat width = size.width, height = size.height;
     CGFloat x = MAX(NSMinX(bounds), MIN(NSMinX(caret), NSMaxX(bounds)-width));
     CGFloat y = NSMinY(caret)-height-5;
     if (y < NSMinY(bounds)) y = NSMaxY(caret)+5;
     y = MAX(NSMinY(bounds), MIN(y, NSMaxY(bounds)-height));
     [_panel setFrame:NSMakeRect(x, y, width, height) display:NO];
-    _label.frame = NSMakeRect(12, 9, width-24, height-18);
+    [_panel invalidateShadow];
     [_panel orderFrontRegardless];
 }
 
@@ -127,6 +120,11 @@ static const NSRange current = {NSNotFound, NSNotFound};
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id<IMKTextInput>)client {
     if (_writing || event.type != NSEventTypeKeyDown) return NO;
+    if ((event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) ==
+            (NSEventModifierFlagControl | NSEventModifierFlagShift) && event.keyCode == 35) {
+        MDShowSettings();
+        return YES;
+    }
     if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                NSEventModifierFlagOption | NSEventModifierFlagCapsLock)) {
         if (_marked || _panel.visible) [self commitComposition:client];
@@ -144,9 +142,19 @@ static const NSRange current = {NSNotFound, NSNotFound};
         }
     }
     if (!md_prepare(_session, key, digit)) return NO;
+    return [self apply:client];
+}
+
+- (void)chooseItem:(NSInteger)index {
+    if (_writing || !_panel.visible || !_session) return;
+    BOOL ready = index >= 0 ? md_choose(_session,index)
+        : md_prepare(_session,index == -2 ? NSPageUpFunctionKey : NSPageDownFunctionKey,false);
+    if (ready) [self apply:self.client];
+}
+
+- (BOOL)apply:(id<IMKTextInput>)client {
     NSString *text = @(md_output(_session, 0));
     NSString *mark = @(md_output(_session, 1));
-    NSString *panel = @(md_output(_session, 2));
     _writing = YES;
     @try {
         if (text.length || (_marked && !mark.length)) {
@@ -157,8 +165,8 @@ static const NSRange current = {NSNotFound, NSNotFound};
             [client setMarkedText:mark selectionRange:NSMakeRange(mark.length, 0) replacementRange:current];
             _marked = YES;
         }
+        [self showPanel:client];
         md_accept(_session);
-        [self showPanel:panel client:client];
     } @finally {
         _writing = NO;
     }
@@ -169,6 +177,7 @@ static const NSRange current = {NSNotFound, NSNotFound};
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        MDRegisterDefaults();
         NSBundle *bundle = NSBundle.mainBundle;
         __attribute__((objc_precise_lifetime)) IMKServer *server = [[IMKServer alloc]
             initWithName:[bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"]
