@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "modian-core"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "encoding_rs",
  "sha2",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "modian-studio"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "modian-tsf"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "embed-resource",
  "modian-core",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "modian-windows"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "modian-core",
  "windows-sys 0.61.2",

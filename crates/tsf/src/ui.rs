@@ -216,7 +216,9 @@ impl ITfLangBarItem_Impl for Button_Impl {
         let mut item = TF_LANGBARITEMINFO {
             clsidService: SERVICE,
             guidItem: GUID_LBI_INPUTMODE,
-            dwStyle: TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY,
+            // Ask for both TSF routes. The input indicator can dispatch a button
+            // click or request a menu, depending on the shell and language bar.
+            dwStyle: TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU | TF_LBI_STYLE_SHOWNINTRAY,
             ..Default::default()
         };
         for (d, u) in item.szDescription.iter_mut().zip(host::NAME.encode_utf16()) {
@@ -240,9 +242,9 @@ impl ITfLangBarItem_Impl for Button_Impl {
     }
     fn GetTooltipString(&self) -> Result<BSTR> {
         Ok(BSTR::from(if self.mode.chinese.get() {
-            "墨点五笔 · 中文　左键切换为英文，右键打开设置"
+            "墨点五笔 · 中文　左键切换为英文，右键进入设置"
         } else {
-            "墨点五笔 · 英文　左键切换为中文，右键打开设置"
+            "墨点五笔 · 英文　左键切换为中文，右键进入设置"
         }))
     }
 }
@@ -265,9 +267,13 @@ impl ITfLangBarItemButton_Impl for Button_Impl {
         }
     }
     fn InitMenu(&self, m: Ref<ITfMenu>) -> Result<()> {
+        if !self.mode.target.valid.get() {
+            return Err(E_UNEXPECTED.into());
+        }
+        let menu = m.ok()?;
         for (id, s) in ITEMS {
             unsafe {
-                m.ok()?.AddMenuItem(
+                menu.AddMenuItem(
                     0x140000 + id,
                     0,
                     Default::default(),

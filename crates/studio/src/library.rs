@@ -701,7 +701,7 @@ impl App {
             ),
             (
                 chord(o.key_settings),
-                "打开设置。也可右键任务栏的中 / A 模式按钮或候选窗。",
+                "右击任务栏「中 / A」进入设置。若显示菜单，选择「输入法设置」。",
             ),
             (
                 if o.shift_switch {
@@ -743,7 +743,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.add_sized([158., 32.], Label::new(RichText::new(k).color(accent())));
-                    ui.label(normal(*text));
+                    ui.add(Label::new(normal(*text)).wrap());
                 });
             }
         });

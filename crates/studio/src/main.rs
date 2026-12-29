@@ -327,10 +327,24 @@ fn show(code: u32, test: bool) -> Result<(), String> {
     } else {
         host::user_root().map_err(|e| e.to_string())?
     };
+    let options = window_options();
+    #[cfg(feature = "visual-tests")]
+    let options = if test && code == 0 {
+        eframe::NativeOptions {
+            viewport: options.viewport.with_active(false).with_taskbar(false),
+            ..options
+        }
+    } else {
+        options
+    };
     eframe::run_native(
         platform::TITLE,
-        window_options(),
+        options,
         Box::new(move |cc| {
+            #[cfg(feature = "visual-tests")]
+            if test && code == 0 {
+                screenshots::hide_gallery(&cc.egui_ctx)?;
+            }
             theme::fonts(&cc.egui_ctx)?;
             let app = App::new(root, Page::start(code));
             theme::apply(&cc.egui_ctx, &app.repo.draft.options);
@@ -390,6 +404,10 @@ fn main() {
     }
     let arg = args.first().map_or("", |v| v.to_str().unwrap_or("?"));
     if let Err(e) = run(arg) {
+        #[cfg(feature = "visual-tests")]
+        if arg == "--render-tests" {
+            eprintln!("Rendering failed: {e}");
+        }
         if !matches!(
             arg,
             "--verify-package" | "--verify-install" | "--preflight" | "--render-tests"

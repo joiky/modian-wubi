@@ -248,12 +248,14 @@ impl State {
         if !self.usable() {
             return Err(E_ACCESSDENIED.into());
         }
-        let context = self.context.borrow().clone();
+        // Settings are also available while the shell owns focus. Opening
+        // them must not depend on the editor or borrow its active context.
         match c {
             Command::Settings => launch(host::Page::Settings),
             Command::Dictionary => launch(host::Page::Dictionary),
             Command::Trial => launch(host::Page::Trial),
             Command::Toggle => {
+                let context = self.context.borrow().clone();
                 let composing = self.engine.borrow().composing() || self.pending();
                 if let Some(ctx) = context
                     && composing
@@ -267,7 +269,7 @@ impl State {
                 Ok(())
             }
             Command::Input(_) | Command::FinishSwitch => {
-                let ctx = context.ok_or(E_UNEXPECTED)?;
+                let ctx = self.context.borrow().clone().ok_or(E_UNEXPECTED)?;
                 if !self.engine.borrow().composing() && !self.pending() {
                     return Err(E_UNEXPECTED.into());
                 }

@@ -282,6 +282,102 @@ fn gallery_click_navigation_undo_save_and_reload() {
 }
 
 #[test]
+fn settings_request_restores_minimized_and_hidden_windows() {
+    // Use a fresh UI thread with an isolated Win32 desktop. This exercises the
+    // actual message handler without touching a running settings window.
+    std::thread::spawn(|| unsafe {
+        use crate::platform;
+        use windows_sys::Win32::{
+            System::{
+                LibraryLoader::GetModuleHandleW, StationsAndDesktops::*,
+                Threading::GetCurrentThreadId,
+            },
+            UI::WindowsAndMessaging::*,
+        };
+        let name = modian_windows::wide(format!("ModianWubi.Reopen.{}", std::process::id()));
+        let previous = GetThreadDesktop(GetCurrentThreadId());
+        let access = DESKTOP_CREATEWINDOW
+            | DESKTOP_CREATEMENU
+            | DESKTOP_READOBJECTS
+            | DESKTOP_WRITEOBJECTS
+            | DESKTOP_ENUMERATE;
+        let desktop = CreateDesktopW(
+            name.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            access,
+            std::ptr::null(),
+        );
+        assert!(!previous.is_null() && !desktop.is_null());
+        assert_ne!(SetThreadDesktop(desktop), 0);
+        let hwnd = CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            modian_windows::wide(platform::TITLE).as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            40,
+            440,
+            220,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+        platform::bind(&Context::default());
+        assert_eq!(platform::own_window(), hwnd);
+        let message = RegisterWindowMessageW(windows_sys::w!("ModianWubi.Settings.64DFD239.2"));
+        assert_ne!(message, 0);
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_MINIMIZE);
+        assert_ne!(IsIconic(hwnd), 0);
+        SendMessageW(hwnd, message, 0, 0);
+        assert_ne!(IsIconic(hwnd), 0);
+        assert_eq!(platform::pending(), 0);
+        for page in [1, 2, 3, 4] {
+            SendMessageW(hwnd, message, page, 0);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            assert_eq!(IsIconic(hwnd), 0);
+            assert_eq!(platform::pending(), page as u32);
+            assert_eq!(platform::pending(), 0);
+            ShowWindow(hwnd, SW_HIDE);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+        }
+        assert_ne!(DestroyWindow(hwnd), 0);
+        assert!(platform::own_window().is_null());
+        assert_ne!(SetThreadDesktop(previous), 0);
+        assert_ne!(CloseDesktop(desktop), 0);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn taskbar_help_fits_the_settings_pane() {
+    for size in [vec2(770., 540.), vec2(960., 736.)] {
+        let dir = test_dir();
+        let mut h = Harness::new(&dir, size);
+        h.click("使用与维护");
+        let (text, clip) = h
+            .output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().contains("「输入法设置」") => {
+                    Some((t, s.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("taskbar settings instructions");
+        let rect = text.galley.rect.translate(text.pos.to_vec2());
+        assert!(!text.galley.elided);
+        assert!(rect.right() <= clip.right() + 1., "{rect:?} {clip:?}");
+    }
+}
+
+#[test]
 fn narrow_sidebar_punctuation_and_trial() {
     let dir = test_dir();
     let mut h = Harness::new(&dir, vec2(770., 540.));

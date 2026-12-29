@@ -256,11 +256,18 @@ pub fn reopen(page: u32) -> bool {
         let mut pid = 0;
         GetWindowThreadProcessId(w, &mut pid);
         AllowSetForegroundWindow(pid);
+        if PostMessageW(w, message(), page as usize, 0) == 0 {
+            return false;
+        }
+        // Keep the caller asynchronous. A minimized egui window may not draw
+        // again until its own Win32 message handler restores it.
         if IsIconic(w) != 0 {
             ShowWindowAsync(w, SW_RESTORE);
+        } else if IsWindowVisible(w) == 0 {
+            ShowWindowAsync(w, SW_SHOW);
         }
-        SetForegroundWindow(w);
-        PostMessageW(w, message(), page as usize, 0) != 0
+        SetForegroundWindow(GetLastActivePopup(w));
+        true
     }
 }
 pub fn bind(ctx: &egui::Context) {
@@ -292,6 +299,12 @@ unsafe extern "system" fn on_message(
             WINDOW.store(0, Ordering::Release);
         } else if message() != 0 && msg == message() && (1..=4).contains(&wp) && lp == 0 {
             REQUEST.store(wp as u32, Ordering::Release);
+            if IsIconic(w) != 0 {
+                ShowWindow(w, SW_RESTORE);
+            } else if IsWindowVisible(w) == 0 {
+                ShowWindow(w, SW_SHOW);
+            }
+            SetForegroundWindow(GetLastActivePopup(w));
             if let Some(ctx) = CONTEXT.get() {
                 ctx.request_repaint()
             }

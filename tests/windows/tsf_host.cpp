@@ -1,5 +1,4 @@
 #include "test_store.h"
-#include <ctffunc.h>
 #include <fstream>
 #include <filesystem>
 #include <UIAutomation.h>
@@ -344,6 +343,7 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
         CHECK(info.clsidService==md::ServiceId);
         ComPtr<ITfLangBarItemButton> mode;
         OK(item.As(&mode));
+        checkModeMenu(mode.Get());
         ComPtr<ITfCompartmentMgr> compartments;
         ComPtr<ITfCompartment> conversion;
         OK(thread.As(&compartments));
