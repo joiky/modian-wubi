@@ -37,6 +37,27 @@
 - 宿主接管候选时，验证[宿主指定的分页](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcandidatelistuielement-setpageindex)能在移动选中项后保留，`WQVB` 过程中不再读取插入点。
 - 默认候选在 96 DPI、`khlg` 的同一组 3 个词下，由 1.0.0 的 233 × 78 缩为 162 × 49。候选数、字体、系统缩放及应用的 DPI 感知方式会改变实际尺寸。在内存画布验证 96、168 DPI 的选中、悬停、翻页、字号、重绘与点击范围。高对比度用强制测试参数覆盖，未改动桌面设置。
 
+## 延迟输入和候选窗压力测试
+
+同机分别加载安装包的 x64、x86 DLL，在隔离文档中输入两句包含退格纠错、选重、标点和临时英文的文字。对每一句的每一段连续按键单独推迟授予写锁，其余按键同步执行。21 键有 231 个区间，10 键有 55 个区间。每次核对最终文字「你好中国、abc/xyz」或「您好跨国」，同时检查是否有未结束的组合或候选。
+
+每个架构另外运行 3,000 轮候选窗打开、延迟输入、取消或失焦、恢复、重新选词和关闭。每轮确认文字、窗口销毁、组合与候选配对状态。运行结束后检查 DLL 能否卸载。
+
+| 检查 | x64 | x86 |
+| --- | ---: | ---: |
+| 延迟区间 | 286 / 286 | 286 / 286 |
+| 压力模式断言总数 | 440,688 | 440,688 |
+| 组合输入开始和结束 | 7,883 / 7,883 | 7,883 / 7,883 |
+| 候选打开和关闭 | 6,730 / 6,730 | 6,730 / 6,730 |
+| 3,000 轮前后 GDI 对象 | 5 → 5 | 5 → 5 |
+| 3,000 轮前后 USER 对象 | 13 → 12 | 13 → 12 |
+
+压力模式包含常规测试，不将两者的断言数相加。资源计数是该次运行的进程快照，初值受桌面环境影响。
+
+## 源码包重建
+
+从同一次提交生成的完整离线分发包中解压源码，在新的目录用相同的工具链和已经缓存的依赖执行 `Build.ps1 -Offline`。归档包含 Git 树中的全部 88 个源文件和资源，重建后的安装程序、两套 TSF DLL 和第三方许可清单的 SHA-256 分别与原产物相同。此项只验证本机同一工具链和依赖下的结果。
+
 ## 复测
 
 使用 PowerShell 7 在仓库根目录执行。构建脚本生成本机安装包，并在打包前运行离线输入和宿主测试。依赖尚未缓存时去掉 `-Offline`。
@@ -46,6 +67,19 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --release --locked -- -D warnings
 .\tools\Build.ps1 -Offline
 .\tools\Test-Appearance.ps1 -Offline
+```
+
+如需延长候选窗测试，在仓库根目录运行 `.\tools\Test-Windows.ps1 -Offline -Stress`。也可在运行 `Build.ps1` 后直接执行以下命令，对照安装包内的同一套 DLL 复测。命令会在当前目录生成三张测试用 BMP 图片，建议在构建目录内运行。
+
+```powershell
+foreach ($cpu in 'x64','x86') {
+    $dll = (Resolve-Path ".\build\payload\$cpu.dll").Path
+    Push-Location ".\build\abi\$cpu"
+    try {
+        .\tsf_host.exe $dll --stress
+        if ($LASTEXITCODE) { throw "TSF test failed for $cpu" }
+    } finally { Pop-Location }
+}
 ```
 
 `Test-Appearance.ps1` 生成[候选窗图表](candidates.png)和设置程序自己的页面截图。所有输出写入 `build\appearance`，加 `-UpdateDocs` 才会替换文档插图。测试只用隔离配置。
@@ -64,4 +98,4 @@ cargo clippy --workspace --all-targets --all-features --release --locked -- -D w
 
 ## 已知边界
 
-上述结果来自一台 Windows 11 机器。没有逐一验证全部浏览器、Office、远程桌面、游戏、应用容器或不同厂商的安全控件。系统安全桌面、签名策略、宿主自身停止响应及禁用 TSF 的场景不属于已通过的兼容性范围。 共享输入核心通过了 macOS 的 Apple 芯片和 Intel 两种 Rust 目标的静态编译检查，macOS 和 Linux 的系统输入法尚未实现。
+上述结果来自一台 Windows 11 机器。没有逐一验证全部浏览器、Office、远程桌面、游戏、应用容器或不同厂商的安全控件。系统安全桌面、签名策略、宿主自身停止响应及禁用 TSF 的场景不属于已通过的兼容性范围。共享输入核心通过了 macOS 的 Apple 芯片和 Intel 两种 Rust 目标的静态编译检查，macOS 和 Linux 的系统输入法尚未实现。

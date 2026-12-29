@@ -4,9 +4,13 @@ param(
     [ValidateSet('both','x64','x86')][string]$Arch='both',
     [switch]$SkipBuild,
     [switch]$Offline,
+    [switch]$Stress,
     [switch]$CompileOnly
 )
 $ErrorActionPreference='Stop'
+if($Stress -and $CompileOnly){throw 'Stress tests require running the compiled host'}
+$testArgs=@()
+if($Stress){$testArgs+='--stress'}
 $root=Split-Path -Parent $PSScriptRoot
 $vswhere=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs= & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -45,7 +49,7 @@ try {
             }
             if (!$CompileOnly) {
                 $absolute=(Resolve-Path -LiteralPath (Join-Path $root $dll)).Path
-                & .\tsf_host.exe $absolute
+                & .\tsf_host.exe $absolute @testArgs
                 if ($LASTEXITCODE) {throw "TSF checks failed ($cpu)"}
             }
         } finally {Pop-Location}

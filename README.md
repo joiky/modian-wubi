@@ -37,7 +37,6 @@
 
 ![13 套皮肤和实时预览](docs/skins.png)
 
-
 默认使用 14 px 紧凑布局，跟随系统缩放。下图由 Windows 原生候选窗绘制代码在 96 DPI 下生成，输入编码为 `khlg`。
 
 ![中国、跨国、跑车三个候选](docs/candidate.png)

@@ -99,7 +99,7 @@ void save(HWND hwnd,const std::filesystem::path& destination) {
 }
 using CreateClass=HRESULT(WINAPI*)(REFCLSID,REFIID,void**);
 using CanUnload=HRESULT(WINAPI*)();
-void test(HMODULE dll) {
+void test(HMODULE dll,bool stress) {
     auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
     CHECK(create);
     CHECK(GetProcAddress(dll,"DllRegisterServer") && GetProcAddress(dll,"DllUnregisterServer"));
@@ -446,6 +446,36 @@ void test(HMODULE dll) {
     shiftTap();
     type("WQVB ");CHECK(host->doc.ends_with(L"中国z你好"));
     std::cout<<"PASS deferred one-shot Chinese and return to English\n";
+    if (stress) {
+        // Delay every possible contiguous slice once. A key may arrive before
+        // the service knows if the preceding key selected a word or changed
+        // the language. The committed sentence must stay the same.
+        size_t cases=0;
+        auto allDelays=[&](std::initializer_list<UINT> sequence,std::wstring_view expected) {
+            for (size_t start=0;start<sequence.size();++start) {
+                for (size_t end=start+1;end<=sequence.size();++end) {
+                    host->setDocument(L"",0,0);
+                    size_t pos=0;
+                    for (auto vk:sequence) {
+                        if (pos==start) host->defer=true;
+                        simulate(vk,true,pos<start || pos>=end);
+                        if (++pos==end) host->drain();
+                    }
+                    if (host->doc!=expected)
+                        std::cerr<<"Delayed keys ["<<start<<", "<<end<<") changed the sentence\n";
+                    CHECK(host->doc==expected);
+                    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+                    CHECK(host->began==host->ended && host->shown==host->hidden);
+                    ++cases;
+                }
+            }
+        };
+        allDelays({'W','Q','X',VK_BACK,'V','B',' ','K','H','L','G',VK_OEM_2,
+                   VK_OEM_1,'A','B','C',VK_OEM_2,'X','Y','Z',VK_RETURN},L"你好中国、abc/xyz");
+        allDelays({'W','Q','V','B','2','K','H','L','G',VK_OEM_1},L"您好跨国");
+        CHECK(cases==286);
+        std::cout<<"PASS "<<cases<<" different deferred input intervals\n";
+    }
     host->setDocument(L"",0,0);
     type("WQVB KHLG"); simulate(VK_OEM_2);
     CHECK(host->doc==L"你好中国、");
@@ -662,7 +692,8 @@ void test(HMODULE dll) {
     const auto initialGdi=GetGuiResources(process,GR_GDIOBJECTS);
     const auto initialUser=GetGuiResources(process,GR_USEROBJECTS);
     auto started=GetTickCount64();
-    for (int iteration=0;iteration<100;iteration++) {
+    const int cycles=stress ? 3000 : 100;
+    for (int iteration=0;iteration<cycles;iteration++) {
         host->setDocument(L"",0,0);
         OK(key->OnSetFocus(TRUE));
         type("WQ");
@@ -689,7 +720,7 @@ void test(HMODULE dll) {
     }
     auto gdi=GetGuiResources(process,GR_GDIOBJECTS);
     auto user=GetGuiResources(process,GR_USEROBJECTS);
-    std::cout<<"100 cycles in "<<GetTickCount64()-started<<" ms, GDI "<<initialGdi<<" -> "<<gdi
+    std::cout<<cycles<<" cycles in "<<GetTickCount64()-started<<" ms, GDI "<<initialGdi<<" -> "<<gdi
              <<", USER "<<initialUser<<" -> "<<user<<"\n";
     CHECK(gdi<=initialGdi+3 && user<=initialUser+3);
     OK(tip->Deactivate());
@@ -709,13 +740,14 @@ void test(HMODULE dll) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
-    if (argc!=2) return 2;
+    const bool stress=argc==3 && std::wstring_view(argv[2])==L"--stress";
+    if (argc!=2 && !stress) return 2;
     OK(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
     auto dll=LoadLibraryExW(argv[1],nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     CHECK(dll);
     auto unload=reinterpret_cast<CanUnload>(reinterpret_cast<void*>(GetProcAddress(dll,"DllCanUnloadNow")));
     CHECK(unload && unload()==S_OK);
-    test(dll);
+    test(dll,stress);
     CoUninitialize();
     CHECK(unload()==S_OK);
     FreeLibrary(dll);
