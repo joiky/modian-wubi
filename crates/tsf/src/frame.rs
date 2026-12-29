@@ -1,17 +1,19 @@
 //! A complete, immutable candidate layout for a single page. Measurements
 //! are taken once per code change. Moving the caret only moves the window.
-use crate::{Engine, Key, Options, Source, Stage, surface::*};
-use std::rc::Rc;
+use crate::{Engine, Key, Options, surface::*};
+use modian_core::appearance::skin;
+use std::{cell::Cell, rc::Rc};
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, SIZE},
     Graphics::Gdi::*,
-    UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 
 pub struct Fonts {
     main: Font,
     small: Font,
     code: Font,
+    tag: Option<Font>,
+    metrics: Cell<Option<(SIZE, i32)>>,
     pub dpi: i32,
     size: i32,
     face: String,
@@ -21,9 +23,12 @@ pub struct Fonts {
 impl Fonts {
     pub fn get(current: Option<Rc<Self>>, o: &Options, d: i32) -> Rc<Self> {
         let size = o.font_size as i32;
+        let serif = skin(o.skin).serif
+            && (o.typeface.is_empty() || o.typeface.eq_ignore_ascii_case("Microsoft YaHei UI"));
         if let Some(f) = current
             && (f.dpi, f.size, f.compact, f.bold) == (d, size, o.compact, o.bold)
             && f.face == o.typeface
+            && f.tag.is_some() == serif
         {
             return f;
         }
@@ -44,12 +49,31 @@ impl Fonts {
                 FW_SEMIBOLD,
                 "Consolas",
             ),
+            tag: serif.then(|| Font::new(scale(small.max(12), d), FW_NORMAL, "SimSun")),
+            metrics: Cell::new(None),
             dpi: d,
             size,
             face: o.typeface.clone(),
             compact: o.compact,
             bold: o.bold,
         })
+    }
+    fn tag(&self, contrast: bool) -> &Font {
+        if contrast {
+            &self.small
+        } else {
+            self.tag.as_ref().unwrap_or(&self.small)
+        }
+    }
+    fn metrics(&self, dc: HDC) -> (SIZE, i32) {
+        if let Some(metrics) = self.metrics.get() {
+            return metrics;
+        }
+        let metrics = (self.small.measure(dc, "8"), self.main.measure(dc, "中").cy);
+        if metrics.0.cx > 0 && metrics.1 > 0 {
+            self.metrics.set(Some(metrics));
+        }
+        metrics
     }
 }
 #[derive(Clone)]
@@ -58,8 +82,8 @@ pub struct Item {
     pub hint: String,
     pub index: usize,
     pub area: Bounds,
-    word_width: i32,
-    hint_width: i32,
+    pub(crate) word_width: i32,
+    pub(crate) hint_width: i32,
 }
 pub struct Frame {
     pub fonts: Rc<Fonts>,
@@ -73,9 +97,10 @@ pub struct Frame {
     pub wheel: bool,
     mouse: bool,
     numbers: bool,
-    dark: bool,
-    contrast: bool,
-    accent: usize,
+    pub work: Bounds,
+    theme: Theme,
+    pub contrast: Cell<bool>,
+    code_width: i32,
     pad: i32,
     header: i32,
     num_width: i32,
@@ -91,13 +116,24 @@ pub struct Frame {
 }
 impl Frame {
     pub fn new(w: HWND, fonts: Rc<Fonts>, generation: usize, anchor: Bounds, e: &Engine) -> Self {
+        let dc = unsafe { GetDC(w) };
+        let frame = Self::layout(dc, fonts, generation, work_area(anchor), e, high_contrast());
+        unsafe {
+            ReleaseDC(w, dc);
+        }
+        frame
+    }
+
+    pub(crate) fn layout(
+        dc: HDC,
+        fonts: Rc<Fonts>,
+        generation: usize,
+        work: Bounds,
+        e: &Engine,
+        contrast: bool,
+    ) -> Self {
         let o = e.options();
-        let code = match e.stage() {
-            Stage::English if !e.inline_text().is_empty() => e.inline_text(),
-            Stage::Symbols => "Shift + Esc",
-            Stage::Create => "造词",
-            _ => e.code(),
-        };
+        let code = e.panel_code();
         let mut tag = e.description().to_owned();
         if o.traditional {
             tag.push_str(" · 繁")
@@ -110,18 +146,6 @@ impl Frame {
         } else {
             String::new()
         };
-        let mut hc = HIGHCONTRASTW {
-            cbSize: size_of::<HIGHCONTRASTW>() as u32,
-            ..Default::default()
-        };
-        let contrast = unsafe {
-            SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST,
-                hc.cbSize,
-                (&mut hc as *mut HIGHCONTRASTW).cast(),
-                0,
-            ) != 0
-        } && hc.dwFlags & HCF_HIGHCONTRASTON != 0;
         let c = o.compact;
         let d = fonts.dpi;
         let s = |v| scale(v, d);
@@ -129,18 +153,16 @@ impl Frame {
         let pad = choose(4, 7);
         let gap = choose(2, 3);
         let button = choose(19, 25);
-        let work = work_area(anchor);
         let max_w = (work.right - work.left - 2 * pad).max(1);
         let max_h = (work.bottom - work.top - 2 * pad).max(1);
-        let dc = unsafe { GetDC(w) };
-        let digit = fonts.small.measure(dc, "8");
+        let (digit, main_height) = fonts.metrics(dc);
         let header = if c {
             s(fonts.size + 7).max(digit.cy + s(3))
         } else {
             s(fonts.size + 17)
         };
         let row = if c {
-            s(fonts.size + 10).max(fonts.main.measure(dc, "中").cy + s(3))
+            s(fonts.size + 10).max(main_height + s(3))
         } else {
             s(fonts.size + 18)
         };
@@ -153,11 +175,7 @@ impl Frame {
         } else {
             s(24)
         };
-        let page_width = if c {
-            fonts.small.measure(dc, &page).cx + s(10)
-        } else {
-            s(53)
-        };
+        let page_width = (fonts.small.measure(dc, &page).cx + s(10)).max(if c { 0 } else { s(53) });
         let extra = if c {
             4 * pad
                 + s(12)
@@ -169,35 +187,20 @@ impl Frame {
         } else if page.is_empty() {
             s(50)
         } else {
-            s(144)
+            s(91) + page_width
         };
         let limit = if c { max_w.min(s(460)) } else { max_w };
-        let tag_width = fonts.small.measure(dc, &tag).cx;
-        let min_w =
-            limit.min(choose(116, 210).max(fonts.code.measure(dc, code).cx + tag_width + extra));
+        let tag_width = fonts.tag(contrast).measure(dc, &tag).cx;
+        let code_width = fonts.code.measure(dc, code).cx;
+        let min_w = limit.min(choose(116, 210).max(code_width + tag_width + extra));
         let mut horizontal = 2 * pad;
         let mut longest = 0;
         let first = e.page() * o.page_size;
         let mut items = Vec::with_capacity(o.page_size);
         for (i, item) in e.page_items().iter().enumerate() {
-            let force = matches!(e.stage(), Stage::Create | Stage::Lookup);
-            let hint = if force {
-                item.hint.as_str()
-            } else if !o.show_code {
-                ""
-            } else if o.code_style == 1 && item.source == Source::Completion {
-                item.hint.strip_prefix(e.code()).unwrap_or(&item.hint)
-            } else if item.hint != e.code() || o.code_style == 2 {
-                &item.hint
-            } else {
-                ""
-            };
+            let hint = e.candidate_hint(item);
             let word_width = fonts.main.measure(dc, &item.text).cx;
-            let hint_width = if hint.is_empty() {
-                0
-            } else {
-                fonts.small.measure(dc, hint).cx
-            };
+            let hint_width = fonts.small.measure(dc, hint).cx;
             let full = word_width
                 + num_width
                 + right
@@ -226,9 +229,6 @@ impl Frame {
             horizontal += full;
             longest = longest.max(full);
         }
-        unsafe {
-            ReleaseDC(w, dc);
-        }
         let count = items.len() as i32;
         let (width, height) = if o.vertical || horizontal > max_w.min(choose(620, 850)) {
             let width = (longest + 2 * pad).clamp(min_w, limit);
@@ -245,6 +245,7 @@ impl Frame {
                 header + if count == 0 { choose(2, 4) } else { row + pad },
             )
         };
+        let button = button.min(((width - 2 * pad) / 3).max(1));
         let next = rect(width - pad - button, s(1), width - pad, header - s(1));
         let prev = rect(next.left - button, next.top, next.left, next.bottom);
         Self {
@@ -259,9 +260,10 @@ impl Frame {
             wheel: o.wheel,
             mouse: o.mouse_select,
             numbers: o.show_number,
-            dark: dark(o.theme),
-            contrast,
-            accent: o.accent,
+            work,
+            theme: Theme::new(o),
+            contrast: Cell::new(contrast),
+            code_width,
             pad,
             header,
             num_width,
@@ -294,48 +296,45 @@ impl Frame {
             .map(|it| Key::Choose(it.index))
     }
 
+    pub(crate) fn text_bounds(&self, item: &Item) -> (Bounds, Option<Bounds>) {
+        let r = item.area;
+        let left = r.left + self.num_width;
+        let right = r.right - self.right;
+        let start = right - item.hint_width;
+        // On a small monitor preserve room for a complete word or a
+        // meaningful prefix and ellipsis before spending space on the hint.
+        let min_word = item
+            .word_width
+            .min(scale(3 * self.fonts.size, self.fonts.dpi));
+        if item.hint_width > 0 && start >= left + min_word + self.hint_gap {
+            (
+                rect(left, r.top, start - self.hint_gap, r.bottom),
+                Some(rect(start, r.top, right, r.bottom)),
+            )
+        } else {
+            (rect(left, r.top, right, r.bottom), None)
+        }
+    }
+
     pub fn draw(&self, dc: HDC, hover: Option<Key>) {
-        let color = |index, light, dark| {
-            if self.contrast {
-                unsafe { GetSysColor(index) }
-            } else if self.dark {
-                dark
-            } else {
-                light
-            }
-        };
-        let bg = color(COLOR_WINDOW, rgb(255, 255, 255), rgb(34, 37, 40));
-        let text = color(COLOR_WINDOWTEXT, rgb(31, 42, 46), rgb(241, 245, 247));
-        let subtle = color(COLOR_GRAYTEXT, rgb(89, 108, 112), rgb(175, 193, 195));
-        let border = color(COLOR_WINDOWFRAME, rgb(203, 215, 214), rgb(69, 78, 79));
-        const INK: [u32; 6] = [
-            rgb(12, 102, 89),
-            rgb(27, 86, 172),
-            rgb(155, 50, 47),
-            rgb(99, 64, 159),
-            rgb(124, 75, 6),
-            rgb(45, 53, 59),
-        ];
-        const TINT: [u32; 6] = [
-            rgb(132, 223, 202),
-            rgb(149, 203, 255),
-            rgb(255, 180, 170),
-            rgb(208, 184, 250),
-            rgb(249, 200, 126),
-            rgb(214, 221, 225),
-        ];
-        let active = color(COLOR_HIGHLIGHT, INK[self.accent], TINT[self.accent]);
-        let contrast = color(COLOR_HIGHLIGHTTEXT, rgb(255, 255, 255), rgb(12, 44, 38));
-        let hot = color(COLOR_BTNFACE, rgb(234, 244, 241), rgb(54, 67, 68));
+        const LABELS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
         let f = &self.fonts;
         let s = |v| scale(v, f.dpi);
+        let contrast = self.contrast.get();
+        let style = self.theme.resolve(f.dpi, contrast);
+        let c = &style.colors;
+        let bounds = rect(0, 0, self.width, self.height);
         let head = self.header;
-        fill(dc, rect(0, 0, self.width, self.height), border, 0);
-        fill(dc, rect(1, 1, self.width - 1, self.height - 1), bg, 0);
+        fill(dc, bounds, c.edge, 0);
+        fill(dc, inset(bounds, 1), c.paper, 0);
+        if c.canvas != c.paper {
+            fill(dc, rect(1, 1, self.width - 1, head - s(1)), c.canvas, 0);
+        }
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
         }
-        let mut end = self.width - 2 * self.pad;
+        let left = 2 * self.pad;
+        let mut end = self.width - left;
         if !self.page.is_empty() {
             let font = if f.compact { &f.code } else { &f.main };
             for (key, r, label) in [
@@ -343,70 +342,64 @@ impl Frame {
                 (Key::PageNext, self.next, "›"),
             ] {
                 if hover == Some(key) {
-                    fill(dc, r, hot, s(7))
+                    style.hover(dc, r);
                 }
-                font.draw(dc, label, r, text, DT_CENTER)
+                font.draw(dc, label, r, c.ink, DT_CENTER);
             }
-            end = self.prev.left - self.page_width;
-            f.small.draw(
-                dc,
-                &self.page,
-                rect(end, 1, self.prev.left - s(2), head),
-                subtle,
-                DT_RIGHT,
-            );
+            end = self.prev.left;
+            if end - left >= self.page_width + self.code_width.min(s(36)) {
+                end -= self.page_width;
+                f.small.draw(
+                    dc,
+                    &self.page,
+                    rect(end, 1, self.prev.left - s(2), head),
+                    c.muted,
+                    DT_RIGHT,
+                );
+            }
         }
+        // Keep the code anchored to the left. The tiny motif only consumes
+        // spare room between the code and its right-aligned mode label.
         let tag = rect(end - self.tag_width, 1, end, head);
-        f.small.draw(dc, &self.tag, tag, subtle, DT_RIGHT);
+        if tag.left - s(6) >= left + self.code_width.min(s(64)) {
+            f.tag(contrast).draw(dc, &self.tag, tag, c.muted, DT_RIGHT);
+            end = tag.left - s(6);
+            if end - left >= self.code_width + s(16) {
+                style.mark(dc, rect(end - s(11), 1, end + s(1), head));
+            }
+        }
         f.code.draw(
             dc,
             &self.code,
-            rect(2 * self.pad, 1, tag.left - s(6), head),
-            active,
+            rect(left, 1, end, head),
+            if contrast { c.ink } else { c.accent },
             DT_LEFT,
         );
         for (i, item) in self.items.iter().enumerate() {
             let r = item.area;
-            let selected = i == self.selected;
-            if selected || hover == Some(Key::Choose(item.index)) {
-                fill(
-                    dc,
-                    r,
-                    if selected { active } else { hot },
-                    s(if f.compact { 8 } else { 12 }),
-                )
-            }
-            let aux = if selected { contrast } else { subtle };
-            let left = r.left + self.num_width;
+            let (ink, aux) = if i == self.selected {
+                let active = style.select(dc, r);
+                (active, active)
+            } else if hover == Some(Key::Choose(item.index)) {
+                style.hover(dc, r);
+                (c.ink, c.ink)
+            } else {
+                (c.ink, c.muted)
+            };
+            let (word, hint) = self.text_bounds(item);
             if self.numbers {
                 f.small.draw(
                     dc,
-                    &(i + 1).to_string(),
-                    rect(r.left + s(2), r.top, left - s(1), r.bottom),
+                    LABELS[i],
+                    rect(r.left + s(2), r.top, word.left - s(1), r.bottom),
                     aux,
                     DT_CENTER,
-                )
-            }
-            let mut right = r.right - self.right;
-            let start = right - item.hint_width;
-            if item.hint_width > 0 && start >= left + item.word_width.min(s(f.size)) + self.hint_gap
-            {
-                f.small.draw(
-                    dc,
-                    &item.hint,
-                    rect(start, r.top, right, r.bottom),
-                    aux,
-                    DT_LEFT,
                 );
-                right = start - self.hint_gap;
             }
-            f.main.draw(
-                dc,
-                &item.word,
-                rect(left, r.top, right, r.bottom),
-                if selected { contrast } else { text },
-                DT_LEFT,
-            );
+            if let Some(area) = hint {
+                f.small.draw(dc, &item.hint, area, aux, DT_LEFT);
+            }
+            f.main.draw(dc, &item.word, word, ink, DT_LEFT);
         }
     }
 }

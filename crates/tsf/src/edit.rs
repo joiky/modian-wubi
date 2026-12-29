@@ -13,10 +13,7 @@ pub fn compartment_value(c: &ITfCompartment) -> Option<i32> {
 pub fn set_value(c: &ITfCompartment, id: u32, n: i32) {
     let _ = unsafe { c.SetValue(id, &VARIANT::from(n)) };
 }
-fn flag(ctx: &ITfContext, id: &GUID) -> bool {
-    let Ok(m) = ctx.cast::<ITfCompartmentMgr>() else {
-        return false;
-    };
+fn flag(m: &ITfCompartmentMgr, id: &GUID) -> bool {
     unsafe { m.GetCompartment(id) }
         .ok()
         .as_ref()
@@ -41,8 +38,10 @@ fn password(hwnd: HWND) -> bool {
 pub fn accepts(ctx: &ITfContext) -> bool {
     unsafe {
         if password(GetFocus())
-            || flag(ctx, &GUID_COMPARTMENT_KEYBOARD_DISABLED)
-            || flag(ctx, &GUID_COMPARTMENT_EMPTYCONTEXT)
+            || ctx.cast::<ITfCompartmentMgr>().is_ok_and(|manager| {
+                flag(&manager, &GUID_COMPARTMENT_KEYBOARD_DISABLED)
+                    || flag(&manager, &GUID_COMPARTMENT_EMPTYCONTEXT)
+            })
         {
             return false;
         }
@@ -58,23 +57,27 @@ pub fn accepts(ctx: &ITfContext) -> bool {
     }
 }
 fn selection(ctx: &ITfContext, ec: u32) -> Option<ITfRange> {
+    selection_with_style(ctx, ec).map(|(range, _)| range)
+}
+fn selection_with_style(ctx: &ITfContext, ec: u32) -> Option<(ITfRange, TF_SELECTIONSTYLE)> {
     let mut sel = [TF_SELECTION::default()];
     let mut n = 0;
     let hr = unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut n) };
     // The successful out parameter owns a reference. The generated binding
     // models it as ManuallyDrop so it has to be transferred exactly once.
     let range = unsafe { ManuallyDrop::take(&mut sel[0].range) };
-    if n == 1 && hr.is_ok() { range } else { None }
+    if n == 1 && hr.is_ok() {
+        range.map(|r| (r, sel[0].style))
+    } else {
+        None
+    }
 }
-pub fn sensitive(ctx: &ITfContext, ec: u32) -> bool {
+fn sensitive(ctx: &ITfContext, ec: u32, range: &ITfRange) -> bool {
     unsafe {
         let Ok(prop) = ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) else {
             return false;
         };
-        let Some(range) = selection(ctx, ec) else {
-            return true;
-        };
-        let Ok(value) = prop.GetValue(ec, &range) else {
+        let Ok(value) = prop.GetValue(ec, range) else {
             return false;
         };
         let Ok(scope) = IUnknown::try_from(&value).and_then(|v| v.cast::<ITfInputScope>()) else {
@@ -101,19 +104,32 @@ pub fn sensitive(ctx: &ITfContext, ec: u32) -> bool {
     }
 }
 fn collapse(ctx: &ITfContext, ec: u32, r: &ITfRange) {
-    unsafe {
-        if r.Collapse(ec, TF_ANCHOR_END).is_err() {
-            return;
-        }
-        let mut sel = [TF_SELECTION {
-            range: ManuallyDrop::new(Some(r.clone())),
-            style: TF_SELECTIONSTYLE {
+    if unsafe { r.Collapse(ec, TF_ANCHOR_END) }.is_ok() {
+        set_selection(
+            ctx,
+            ec,
+            r.clone(),
+            TF_SELECTIONSTYLE {
                 ase: TF_AE_NONE,
                 fInterimChar: BOOL(0),
             },
-        }];
+        );
+    }
+}
+fn set_selection(ctx: &ITfContext, ec: u32, range: ITfRange, style: TF_SELECTIONSTYLE) {
+    let mut sel = [TF_SELECTION {
+        range: ManuallyDrop::new(Some(range)),
+        style,
+    }];
+    unsafe {
         let _ = ctx.SetSelection(ec, &sel);
         ManuallyDrop::drop(&mut sel[0].range);
+    }
+}
+fn at_end(current: &ITfRange, target: &ITfRange, ec: u32) -> bool {
+    unsafe {
+        current.CompareStart(ec, target, TF_ANCHOR_END).ok() == Some(0)
+            && current.CompareEnd(ec, target, TF_ANCHOR_END).ok() == Some(0)
     }
 }
 fn owned(range: &ITfRange, ec: u32, text: &[u16]) -> bool {
@@ -134,10 +150,18 @@ struct Composition {
 impl Composition {
     fn erase(&self, ec: u32) {
         unsafe {
-            if let Ok(r) = self.range.GetRange()
-                && owned(&r, ec, &self.text)
+            let Ok(r) = self.range.GetRange() else { return };
+            // Some stores move the caret to the erased span even after a
+            // click elsewhere. TSF ranges track shifts across the deletion.
+            let restore = r.GetContext().ok().and_then(|ctx| {
+                let (selection, style) = selection_with_style(&ctx, ec)?;
+                (!at_end(&selection, &r, ec)).then_some((ctx, selection, style))
+            });
+            if owned(&r, ec, &self.text)
+                && r.SetText(ec, 0, &[]).is_ok()
+                && let Some((ctx, selection, style)) = restore
             {
-                let _ = r.SetText(ec, 0, &[]);
+                set_selection(&ctx, ec, selection, style);
             }
         }
     }
@@ -158,26 +182,39 @@ impl ITfEditSession_Impl for Cancel_Impl {
 #[derive(Default)]
 pub struct Preedit {
     active: RefCell<Option<Composition>>,
+    // Hosts may reject inline composition. A selected range also remains
+    // untouched until confirmation. Keep its position, never its contents.
+    anchor: RefCell<Option<ITfRange>>,
     rejected: Cell<bool>,
 }
 impl Preedit {
-    pub fn moved(&self, ctx: &ITfContext, ec: u32) -> bool {
-        let Some(active) = self.active.borrow().clone() else {
-            return false;
-        };
-        let Some(current) = selection(ctx, ec) else {
+    fn matches(&self, current: &ITfRange, ec: u32) -> bool {
+        let anchor = self.anchor.borrow().clone();
+        if let Some(r) = anchor {
+            return unsafe {
+                current.CompareStart(ec, &r, TF_ANCHOR_START).ok() == Some(0)
+                    && current.CompareEnd(ec, &r, TF_ANCHOR_END).ok() == Some(0)
+            };
+        }
+        let Some(active) = self.active.borrow().as_ref().map(|a| a.range.clone()) else {
             return true;
         };
         unsafe {
-            let Ok(r) = active.range.GetRange() else {
-                return true;
+            let Ok(r) = active.GetRange() else {
+                return false;
             };
-            current.CompareStart(ec, &r, TF_ANCHOR_END).ok() != Some(0)
-                || current.CompareEnd(ec, &r, TF_ANCHOR_END).ok() != Some(0)
+            at_end(current, &r, ec)
         }
+    }
+    pub fn moved(&self, ctx: &ITfContext, ec: u32) -> bool {
+        selection(ctx, ec).is_none_or(|r| !self.matches(&r, ec))
+    }
+    pub fn can_write(&self, ctx: &ITfContext, ec: u32) -> bool {
+        selection(ctx, ec).is_some_and(|r| self.matches(&r, ec) && !sensitive(ctx, ec, &r))
     }
     pub fn abandon(&self, context: Option<&ITfContext>, id: u32) {
         self.rejected.set(false);
+        self.anchor.take();
         let old = self.active.take();
         if let (Some(ctx), Some(old)) = (context, old) {
             let cancel: ITfEditSession = Cancel {
@@ -210,7 +247,27 @@ impl Preedit {
         &self,
         ctx: &ITfContext,
         ec: u32,
-        sink: &ITfCompositionSink,
+        commit: &str,
+        engine: &Engine,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.render_inline(ctx, ec, commit, engine.inline_text(), &current)?;
+        if current() {
+            if !engine.composing() || self.active.borrow().is_some() {
+                self.anchor.take();
+            } else if !commit.is_empty() || self.anchor.borrow().is_none() {
+                let anchor = selection(ctx, ec).ok_or(TF_E_DISCONNECTED)?;
+                if current() {
+                    self.anchor.replace(Some(anchor));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn render_inline(
+        &self,
+        ctx: &ITfContext,
+        ec: u32,
         commit: &str,
         code: &str,
         current: impl Fn() -> bool,
@@ -272,7 +329,7 @@ impl Preedit {
             let Ok(mgr) = ctx.cast::<ITfContextComposition>() else {
                 return Ok(());
             };
-            let Ok(comp) = mgr.StartComposition(ec, &r, sink) else {
+            let Ok(comp) = mgr.StartComposition(ec, &r, &relay()) else {
                 self.rejected.set(true);
                 return Ok(());
             };
@@ -400,7 +457,7 @@ pub fn watch(target: &Rc<service::State>, enable: bool) {
         }
     })
 }
-pub fn relay() -> ITfCompositionSink {
+fn relay() -> ITfCompositionSink {
     unsafe extern "system" fn query(
         this: *mut c_void,
         iid: *const GUID,

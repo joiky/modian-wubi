@@ -1,6 +1,7 @@
 //! The input state machine. This crate has no OS handles, file access,
 //! background workers, event loop, or platform-specific text representation.
 #![forbid(unsafe_code)]
+pub mod appearance;
 mod dictionary;
 mod input;
 mod learning;
@@ -130,7 +131,7 @@ pub struct Engine {
     table: Table,
     services: Services,
     code: String,
-    candidates: Vec<Candidate>,
+    candidates: Arc<Vec<Candidate>>,
     selected: usize,
     stage: Stage,
     last: String,
@@ -140,7 +141,7 @@ pub struct Engine {
     once: bool,
     symbol_group: usize,
     recent: String,
-    learned: Arc<Vec<Learning>>,
+    learned: Arc<learning::History>,
     interim: Arc<Vec<Learning>>,
     misses: Arc<BTreeMap<String, usize>>,
     changes: Vec<Learning>,
@@ -157,7 +158,7 @@ impl Engine {
             table: Table::default(),
             services,
             code: String::new(),
-            candidates: Vec::new(),
+            candidates: Arc::default(),
             selected: 0,
             stage: Stage::Normal,
             last: String::new(),
@@ -203,6 +204,11 @@ impl Engine {
     pub fn list(&self) -> &[Candidate] {
         &self.candidates
     }
+    /// Share the current candidates with a platform view. Subsequent edits
+    /// replace or detach the engine's list, so the view can read it safely.
+    pub fn candidate_snapshot(&self) -> Arc<Vec<Candidate>> {
+        Arc::clone(&self.candidates)
+    }
     pub fn selected(&self) -> usize {
         self.selected
     }
@@ -228,12 +234,36 @@ impl Engine {
         let first = self.page() * self.options.page_size;
         &self.candidates[first..(first + self.options.page_size).min(self.candidates.len())]
     }
+    /// Code label shown above the candidates, including special input modes.
+    pub fn panel_code(&self) -> &str {
+        match self.stage() {
+            Stage::English if !self.inline_text().is_empty() => self.inline_text(),
+            Stage::Symbols => "Shift + Esc",
+            Stage::Create => "造词",
+            _ => self.code(),
+        }
+    }
+    /// Share code visibility and completion suffixes across platform views.
+    pub fn candidate_hint<'a>(&self, item: &'a Candidate) -> &'a str {
+        let o = self.options();
+        if matches!(self.stage(), Stage::Create | Stage::Lookup) {
+            &item.hint
+        } else if !o.show_code {
+            ""
+        } else if o.code_style == 1 && item.source == Source::Completion {
+            item.hint.strip_prefix(self.code()).unwrap_or(&item.hint)
+        } else if item.hint != self.code() || o.code_style == 2 {
+            &item.hint
+        } else {
+            ""
+        }
+    }
     pub fn break_sequence(&mut self) {
         self.recent.clear()
     }
     pub fn cancel(&mut self) {
         self.code.clear();
-        self.candidates.clear();
+        self.clear_candidates();
         self.selected = 0;
         self.stage = Stage::Normal;
         self.prefixed = false;
@@ -307,8 +337,17 @@ impl Engine {
                 .first()
                 .is_some_and(|&c| c == b'z' || c as usize == self.options.pinyin_key)
     }
+    // Editing is transactional. Keep the previous result available to the
+    // host without copying every word when a key replaces the entire list.
+    fn clear_candidates(&mut self) {
+        if let Some(items) = Arc::get_mut(&mut self.candidates) {
+            items.clear();
+        } else {
+            self.candidates = Arc::default();
+        }
+    }
     fn refresh(&mut self) {
-        self.candidates.clear();
+        self.clear_candidates();
         self.selected = 0;
         if self.code.is_empty() {
             return;
@@ -319,8 +358,11 @@ impl Engine {
         let mut key = self.code.as_str();
         if key == "z" && o.mode != 2 {
             if o.repeat && !self.last.is_empty() {
-                self.candidates
-                    .push(Candidate::new(&self.last, "z", Source::Repeat))
+                Arc::make_mut(&mut self.candidates).push(Candidate::new(
+                    &self.last,
+                    "z",
+                    Source::Repeat,
+                ))
             }
             return;
         }
@@ -334,7 +376,7 @@ impl Engine {
         if key.is_empty() {
             return;
         }
-        let out = &mut self.candidates;
+        let out = Arc::make_mut(&mut self.candidates);
         if !py && !wildcard {
             let first = o.user.partition_point(|(k, _)| k.as_str() < key);
             for (k, v) in &o.user[first..] {
@@ -432,5 +474,29 @@ impl Engine {
             self.predict(&item.text)
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_snapshot_shares_the_list_until_it_is_rebuilt() {
+        let mut original = Engine::default();
+        for c in "khlg".chars() {
+            original.feed(c.into());
+        }
+        let mut next = original.clone();
+        next.feed(Key::Next);
+        assert!(Arc::ptr_eq(&original.candidates, &next.candidates));
+        assert_eq!((original.selected(), next.selected()), (0, 1));
+        assert_eq!(next.feed(' '.into()).as_deref(), Some("跨国"));
+        assert!(next.list().is_empty());
+        assert_eq!(original.code(), "khlg");
+        assert_eq!(original.list()[0].text, "中国");
+        next.feed('w'.into());
+        assert!(!Arc::ptr_eq(&original.candidates, &next.candidates));
+        assert_eq!(original.feed(' '.into()).as_deref(), Some("中国"));
     }
 }

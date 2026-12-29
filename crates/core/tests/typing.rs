@@ -1,4 +1,33 @@
 use modian_core::*;
+#[test]
+fn display_labels_follow_the_same_preferences_in_every_host() {
+    for (flags, exact, longer) in [
+        ("", "", "khlg"),
+        ("@codeStyle=1", "", "lg"),
+        ("@codeStyle=2", "kh", "khlg"),
+        ("@showCode=0", "", ""),
+    ] {
+        let mut engine = setup(flags);
+        run(&mut engine, "kh");
+        assert_eq!(engine.panel_code(), "kh");
+        assert_eq!(
+            engine.candidate_hint(&Candidate::new("中", "kh", Source::Wubi)),
+            exact
+        );
+        assert_eq!(
+            engine.candidate_hint(&Candidate::new("中国", "khlg", Source::Completion)),
+            longer
+        );
+    }
+    let mut e = setup("@inlineCode=1\n@mode=1\n@fullWidth=1\n@traditional=1");
+    run(&mut e, ";abc");
+    assert_eq!(e.panel_code(), "abc");
+    assert_eq!(
+        appearance::status_labels(e.options(), false),
+        ["英", "五笔", "全角", "，。", "繁"]
+    );
+}
+
 fn run(e: &mut Engine, s: &str) -> String {
     s.chars().filter_map(|c| e.feed(c.into())).collect()
 }

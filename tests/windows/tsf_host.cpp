@@ -177,9 +177,10 @@ void test(HMODULE dll) {
         if (wait) host->drain();
     };
     auto type=[&](std::string_view codes) { for (unsigned char k:codes) simulate(UINT(k)); };
+    const auto initialCaretReads=host->caretReads;
     type("WQVB");
     std::cout<<"TSF inline: "<<host->began<<" begin, "<<host->updates<<" candidate updates, "
-             <<host->doc.size()<<" UTF-16 units\n";
+             <<host->doc.size()<<" UTF-16 units, "<<host->caretReads-initialCaretReads<<" caret reads\n";
     CHECK(host->doc==L"wqvb");
     CHECK(host->began==1 && host->ended==0);
     CHECK(host->uiId!=TF_INVALID_UIELEMENTID);
@@ -206,8 +207,24 @@ void test(HMODULE dll) {
         OK(choices->GetString(0,&word));
         CHECK(std::wstring(word)==L"你好");
         SysFreeString(word);
+        // Applications drawing their own candidate list can choose a different
+        // page size. A selection update must keep the host's page boundaries.
+        UINT customPages[2]={0,1};
+        OK(choices->SetPageIndex(customPages,2));
         OK(choices->SetSelection(1));
         host->drain();
+        UINT currentPage=999;
+        OK(choices->GetCurrentPage(&currentPage));
+        CHECK(currentPage==1);
+        UINT actualPages[2]={999,999};
+        OK(choices->GetPageIndex(actualPages,2,&pages));
+        CHECK(pages==2 && actualPages[0]==0 && actualPages[1]==1);
+        DWORD flags=0;
+        OK(choices->GetUpdatedFlags(&flags));
+        CHECK((flags & TF_CLUIE_SELECTION) && !(flags & TF_CLUIE_STRING));
+        OK(choices->GetString(1,&word));
+        CHECK(std::wstring(word)==L"您好");
+        SysFreeString(word);
         OK(choices->Finalize());
         host->drain();
         CHECK(host->doc==L"您好");
@@ -434,6 +451,110 @@ void test(HMODULE dll) {
     CHECK(host->doc==L"你好中国、");
     batch({'K','H','L','G',VK_OEM_2});
     CHECK(host->doc==L"你好中国、中国、");
+    // Creating a background editor on the same STA must not cancel input
+    // in the foreground document. A push onto that document still must.
+    host->setDocument(L"",0,0);
+    type("KHLG");
+    ComPtr<ITfDocumentMgr> background;
+    OK(thread->CreateDocumentMgr(&background));
+    ComPtr<Host> other;
+    other.Attach(new Host);
+    ComPtr<ITfContext> extra;
+    TfEditCookie extraCookie=0;
+    OK(background->CreateContext(appId,0,static_cast<ITextStoreACP*>(other.Get()),&extra,&extraCookie));
+    OK(background->Push(extra.Get()));
+    host->drain();
+    OK(background->Pop(TF_POPF_ALL));
+    extra.Reset();
+    background.Reset();
+    host->drain();
+    simulate(VK_OEM_2);
+    CHECK(host->doc==L"中国、");
+    host->setDocument(L"",0,0);
+    type("WQVB");
+    OK(document->CreateContext(appId,0,static_cast<ITextStoreACP*>(other.Get()),&extra,&extraCookie));
+    OK(document->Push(extra.Get()));
+    host->drain();
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    OK(document->Pop(0));
+    extra.Reset();
+    host->drain();
+    CHECK(host->doc.empty());
+    // If no inline composition exists, the list still belongs to the
+    // selection that opened it. Never replace a newly selected range.
+    host->setDocument(L"abc",1,2);
+    type("WQVB");
+    host->setDocument(L"abc",0,1);
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    host->allow=false;
+    host->setDocument(L"abc",1,1);
+    type("KHLG");
+    host->setDocument(L"abc",3,3);
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    host->allow=true;
+    CHECK(host->doc==L"abc");
+    // A focus callback can arrive between testing a key and delivering it.
+    // Late delivery must not reopen the abandoned context in the background.
+    BOOL late=FALSE;
+    OK(key->OnTestKeyDown(ctx.Get(),'W',0,&late));
+    CHECK(late);
+    OK(key->OnSetFocus(FALSE));
+    OK(key->OnKeyDown(ctx.Get(),'W',0,&late));
+    host->drain();
+    CHECK(!late && host->doc==L"abc" && host->uiId==TF_INVALID_UIELEMENTID);
+    OK(key->OnSetFocus(TRUE));
+    host->drain();
+    ComPtr<ITfThreadFocusSink> threadFocus;
+    OK(tip.As(&threadFocus));
+    OK(threadFocus->OnKillThreadFocus());
+    OK(key->OnSetFocus(TRUE));
+    OK(key->OnTestKeyDown(ctx.Get(),'K',0,&late));
+    CHECK(!late);
+    OK(threadFocus->OnSetThreadFocus());
+    // The old list can still be on screen while another word is queued.
+    // A stale click must not commit that new word by its numeric index.
+    host->setDocument(L"",0,0);
+    type("WQVB");
+    ComPtr<ITfUIElementMgr> listManager;
+    OK(thread.As(&listManager));
+    ComPtr<ITfUIElement> list;
+    OK(listManager->GetUIElement(host->uiId,&list));
+    ComPtr<ITfCandidateListUIElementBehavior> staleList;
+    OK(list.As(&staleList));
+    host->defer=true;
+    for (auto k:std::string_view(" KHLG")) simulate(k,true,false);
+    CHECK(FAILED(staleList->Finalize()));
+    host->drain();
+    CHECK(host->doc==L"你好khlg");
+    type(" ");
+    CHECK(host->doc==L"你好中国");
+    // A selection and its confirmation can legitimately share a delayed
+    // grant when there are no intervening changes to the candidate list.
+    type("WQVB");
+    OK(listManager->GetUIElement(host->uiId,list.ReleaseAndGetAddressOf()));
+    ComPtr<ITfCandidateListUIElementBehavior> sameList;
+    OK(list.As(&sameList));
+    host->defer=true;
+    OK(sameList->SetSelection(1));
+    OK(sameList->Finalize());
+    host->drain();
+    CHECK(host->doc==L"你好中国您好");
+    CHECK(host->caretReads==initialCaretReads);
+    // The store may publish a new selection before its notification gets
+    // through. Recheck under the delayed write lock, including inline mode.
+    struct Drift {bool inlineCode; LONG before,after;};
+    for (auto [inlineCode,before,after] : {Drift{false,0,0}, Drift{true,0,0}, Drift{true,7,3}}) {
+        host->setDocument(L"abcd",2,inlineCode ? 2 : 3);
+        type("KHLG");
+        CHECK(host->doc==(inlineCode ? L"abkhlgcd" : L"abcd"));
+        host->defer=true;
+        simulate(VK_SPACE,true,false);
+        host->a=before; host->b=before+1;
+        host->drain();
+        CHECK(host->doc==L"abcd" && host->uiId==TF_INVALID_UIELEMENTID);
+        CHECK(host->a==after && host->b==after+1);
+    }
+    std::cout<<"PASS background document, focus gates, selection drift and stale candidate click\n";
     // A lock which never makes progress must not swallow all subsequent
     // keyboard input. Retry once synchronously, then return it to the host.
     host->setDocument(L"",0,0);

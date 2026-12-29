@@ -9,16 +9,36 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::Threading::GetCurrentThreadId,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const TIMEOUT: usize = 0x5307;
+struct BarFont {
+    family: String,
+    size: i32,
+    font: Font,
+}
+fn button(cx: i32, cy: i32, i: i32) -> Bounds {
+    let grip = cx / 16;
+    let edge = |n| grip + n * (cx - grip) / 5;
+    rect(edge(i), 0, edge(i + 1), cy)
+}
+fn hit(cx: i32, cy: i32, x: i32, y: i32) -> Option<usize> {
+    (0..5)
+        .find(|&i| inside(button(cx, cy, i), x, y))
+        .map(|i| i as usize)
+}
 #[derive(Default)]
 pub struct Status {
     target: Weak<State>,
     handle: Cell<HWND>,
     brief: Cell<bool>,
-    dark: Cell<bool>,
+    theme: Cell<Option<Theme>>,
+    dpi: Cell<i32>,
+    font: RefCell<Option<BarFont>>,
+    buffer: BackBuffer,
+    hover: Cell<Option<usize>>,
+    tracking: Cell<bool>,
     chinese: Cell<bool>,
     labels: RefCell<[&'static str; 5]>,
     size: Cell<(i32, i32)>,
@@ -34,6 +54,10 @@ impl Status {
     }
     pub fn close(&self) {
         self.drag.take();
+        self.hover.take();
+        self.tracking.set(false);
+        self.buffer.clear();
+        self.font.take();
         self.destroy()
     }
     pub fn show(self: &Rc<Self>, opt: &Options, zh: bool, alert: bool) {
@@ -56,18 +80,9 @@ impl Status {
             }
             self.brief.set(brief);
             self.chinese.set(zh);
-            self.dark.set(dark(opt.theme));
-            self.labels.replace([
-                if zh { "中" } else { "英" },
-                if opt.single_only {
-                    "单字"
-                } else {
-                    ["混输", "五笔", "拼音"][opt.mode.min(2)]
-                },
-                if opt.full_width { "全角" } else { "半角" },
-                if opt.punctuation { "，。" } else { ", ." },
-                if opt.traditional { "繁" } else { "简" },
-            ]);
+            self.theme.set(Some(Theme::new(opt)));
+            self.labels
+                .replace(modian_core::appearance::status_labels(opt, zh));
             if self.handle.get().is_null() {
                 self.create(owner, "墨点五笔状态栏", true);
             }
@@ -81,6 +96,20 @@ impl Status {
             } else {
                 (scale(250, d), scale(36, d))
             };
+            let size = scale(if brief && opt.compact { 12 } else { 14 }, d);
+            if self
+                .font
+                .borrow()
+                .as_ref()
+                .is_none_or(|f| f.size != size || f.family != opt.typeface)
+            {
+                self.font.replace(Some(BarFont {
+                    family: opt.typeface.clone(),
+                    size,
+                    font: Font::new(size, FW_SEMIBOLD, &opt.typeface),
+                }));
+            }
+            self.dpi.set(d);
             self.size.set((cx, cy));
             let mut frame = RECT::default();
             GetWindowRect(owner, &mut frame);
@@ -120,55 +149,41 @@ impl Status {
     }
     fn draw(&self, dc: HDC) {
         let (cx, cy) = self.size.get();
-        let dark = self.dark.get();
-        let font = Font::new(cy * 4 / 10, FW_SEMIBOLD, "");
+        let font = self.font.borrow();
+        let (Some(font), Some(theme)) = (font.as_ref(), self.theme.get()) else {
+            return;
+        };
+        let d = self.dpi.get();
+        let contrast = high_contrast();
+        let style = theme.resolve(d, contrast);
+        let c = &style.colors;
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
         }
-        fill(
-            dc,
-            rect(0, 0, cx, cy),
-            if dark {
-                rgb(34, 41, 42)
-            } else {
-                rgb(246, 250, 249)
-            },
-            0,
-        );
-        let start = cx / 16;
-        font.draw(
-            dc,
-            "⋮",
-            rect(0, 0, start, cy),
-            rgb(105, 140, 134),
-            DT_CENTER,
-        );
+        let bounds = rect(0, 0, cx, cy);
+        fill(dc, bounds, c.edge, 0);
+        fill(dc, inset(bounds, 1), c.canvas, 0);
+        let grip = rect(0, 0, cx / 16, cy);
+        if contrast {
+            font.font.draw(dc, "⋮", grip, c.ink, DT_CENTER);
+        } else {
+            style.mark(dc, inset(grip, scale(1, d)));
+        }
         for (i, label) in self.labels.borrow().iter().enumerate() {
-            let i = i as i32;
-            let area = rect(
-                start + i * (cx - start) / 5,
-                0,
-                start + (i + 1) * (cx - start) / 5,
-                cy,
-            );
-            let color = if i == 0 {
-                fill(
-                    dc,
-                    area,
-                    if self.chinese.get() {
-                        rgb(11, 104, 91)
-                    } else {
-                        rgb(60, 82, 117)
-                    },
-                    0,
-                );
-                rgb(255, 255, 255)
-            } else if dark {
-                rgb(226, 239, 235)
+            let area = button(cx, cy, i as i32);
+            let inside = inset(area, scale(3, d));
+            let color = if i == 0 && self.chinese.get() {
+                style.select(dc, inside)
             } else {
-                rgb(36, 58, 57)
+                if self.hover.get() == Some(i) || i == 0 {
+                    style.hover(dc, inside);
+                } else if i > 1 {
+                    let gap = cy / 3;
+                    fill(dc, rect(area.left, gap, area.left + 1, cy - gap), c.edge, 0);
+                }
+                c.ink
             };
-            font.draw(dc, label, area, color, DT_CENTER)
+            font.font.draw(dc, label, area, color, DT_CENTER)
         }
     }
 }
@@ -185,17 +200,28 @@ impl Surface for Status {
                 WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as isize),
                 WM_NCHITTEST if self.brief.get() => return Some(HTTRANSPARENT as isize),
                 WM_ERASEBKGND => return Some(1),
+                WM_NCDESTROY | WM_DISPLAYCHANGE => {
+                    self.buffer.clear();
+                    return None;
+                }
                 WM_RBUTTONUP => self.send(Command::Settings),
-                WM_LBUTTONDOWN if x < cx / 16 => {
+                WM_LBUTTONDOWN if inside(rect(0, 0, cx / 16, cy), x, y) => {
                     self.drag.set(Some((x, y)));
                     SetCapture(w);
                 }
                 WM_CAPTURECHANGED => self.drag.set(None),
                 WM_MOUSEMOVE => {
+                    if !self.tracking.get() {
+                        self.tracking.set(track_leave(w));
+                    }
                     if let Some((dx, dy)) = self.drag.get() {
                         let mut pt = POINT::default();
                         GetCursorPos(&mut pt);
-                        let pos = (pt.x - dx, pt.y - dy);
+                        let work = work_area(rect(pt.x, pt.y, pt.x + 1, pt.y + 1));
+                        let pos = (
+                            (pt.x - dx).clamp(work.left, (work.right - cx).max(work.left)),
+                            (pt.y - dy).clamp(work.top, (work.bottom - cy).max(work.top)),
+                        );
                         self.stored.set(Some(pos));
                         SetWindowPos(
                             w,
@@ -206,17 +232,31 @@ impl Surface for Status {
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
+                    } else {
+                        let item = hit(cx, cy, x, y);
+                        if self.hover.replace(item) != item {
+                            InvalidateRect(w, null(), 0);
+                        }
                     }
                     SetCursor(LoadCursorW(
                         null_mut(),
-                        if x < cx / 16 { IDC_SIZEALL } else { IDC_HAND },
+                        if self.drag.get().is_some() || x < cx / 16 {
+                            IDC_SIZEALL
+                        } else {
+                            IDC_HAND
+                        },
                     ));
+                }
+                WM_MOUSELEAVE => {
+                    self.tracking.set(false);
+                    if self.hover.take().is_some() {
+                        InvalidateRect(w, null(), 0);
+                    }
                 }
                 WM_LBUTTONUP => {
                     if self.drag.take().is_some() {
                         ReleaseCapture();
-                    } else if (cx / 16..cx).contains(&x) {
-                        let index = ((x - cx / 16) * 5 / (cx - cx / 16)) as usize;
+                    } else if let Some(index) = hit(cx, cy, x, y) {
                         self.send(
                             [
                                 Command::Toggle,
@@ -228,11 +268,32 @@ impl Surface for Status {
                         )
                     }
                 }
-                WM_PAINT => paint(w, cx, cy, |dc| self.draw(dc)),
-                WM_PRINTCLIENT => self.draw(wp as HDC),
+                WM_PAINT => self.buffer.paint(w, cx, cy, |dc| self.draw(dc)),
+                WM_PRINTCLIENT => print(wp as HDC, |dc| self.draw(dc)),
                 _ => return None,
             }
         }
         Some(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_dpi_buttons_share_their_drawn_edges() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288] {
+            let (cx, cy) = (scale(250, dpi), scale(36, dpi));
+            assert_eq!(hit(cx, cy, cx / 16 - 1, 0), None);
+            for i in 0..5 {
+                let r = button(cx, cy, i);
+                assert_eq!(hit(cx, cy, r.left, r.top), Some(i as usize));
+                assert_eq!(hit(cx, cy, r.right - 1, r.bottom - 1), Some(i as usize));
+                assert_eq!(hit(cx, cy, r.left, r.bottom), None);
+                assert_eq!(hit(cx, cy, r.left, -1), None);
+            }
+            assert_eq!(hit(cx, cy, cx, cy / 2), None);
+        }
     }
 }

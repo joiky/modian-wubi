@@ -1,34 +1,68 @@
 //! Visual vocabulary shared by settings, the scheme editor and trial panel.
 use crate::platform;
 use eframe::egui::*;
-use std::{fs, sync::Arc};
-pub const INK: Color32 = Color32::from_rgb(28, 46, 49);
-pub const MUTED: Color32 = Color32::from_rgb(90, 109, 112);
-pub const HAIR: Color32 = Color32::from_rgb(224, 231, 231);
-pub const PAPER: Color32 = Color32::WHITE;
-pub const BG: Color32 = Color32::from_rgb(247, 249, 249);
-pub const JADE: Color32 = Color32::from_rgb(8, 101, 87);
-pub const SOFT: Color32 = Color32::from_rgb(226, 242, 237);
-pub const RED: Color32 = Color32::from_rgb(159, 47, 38);
-pub const ACCENTS: [Color32; 6] = [
-    JADE,
-    Color32::from_rgb(27, 86, 172),
-    Color32::from_rgb(155, 50, 47),
-    Color32::from_rgb(99, 64, 159),
-    Color32::from_rgb(124, 75, 6),
-    Color32::from_rgb(45, 53, 59),
-];
-fn bold() -> FontFamily {
+use modian_core::{
+    Options,
+    appearance::{self, Palette, SKINS},
+};
+use std::{cell::Cell, fs, sync::Arc};
+
+// Studio owns a single viewport on the UI thread. Drawing helpers access just
+// the resolved palette, never the profile or Windows registry.
+thread_local! {
+    static CURRENT: Cell<Option<(Palette, bool)>> = const { Cell::new(None) };
+}
+
+pub fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+fn current() -> (Palette, bool) {
+    CURRENT.get().unwrap_or((SKINS[0].light, false))
+}
+
+pub fn ink() -> Color32 {
+    rgb(current().0.ink)
+}
+pub fn muted() -> Color32 {
+    rgb(current().0.muted)
+}
+pub fn hair() -> Color32 {
+    rgb(current().0.edge)
+}
+pub fn paper() -> Color32 {
+    rgb(current().0.paper)
+}
+pub fn canvas() -> Color32 {
+    rgb(current().0.canvas)
+}
+pub fn accent() -> Color32 {
+    rgb(current().0.accent)
+}
+pub fn on_accent() -> Color32 {
+    rgb(current().0.on_accent)
+}
+pub fn soft() -> Color32 {
+    rgb(current().0.soft)
+}
+pub fn dark() -> bool {
+    current().1
+}
+pub fn danger() -> Color32 {
+    if dark() { rgb(0xFFB1A6) } else { rgb(0x9F2F26) }
+}
+
+pub fn bold() -> FontFamily {
     FontFamily::Name("Strong".into())
 }
 pub fn title(label: impl Into<String>, size: f32) -> RichText {
-    RichText::new(label).family(bold()).size(size).color(INK)
+    RichText::new(label).family(bold()).size(size).color(ink())
 }
 pub fn note(label: impl Into<String>) -> RichText {
-    RichText::new(label).size(12.5).color(MUTED)
+    RichText::new(label).size(12.5).color(muted())
 }
 pub fn normal(label: impl Into<String>) -> RichText {
-    RichText::new(label).size(14.).color(INK)
+    RichText::new(label).size(14.).color(ink())
 }
 pub fn fonts(ctx: &Context) -> Result<(), String> {
     let mut fonts = FontDefinitions::default();
@@ -60,9 +94,29 @@ pub fn fonts(ctx: &Context) -> Result<(), String> {
     group.insert(0, "YaHei Strong".into());
     fonts.families.insert(bold(), group);
     ctx.set_fonts(fonts);
-    ctx.set_theme(Theme::Light);
+    // A new egui Context needs its own visuals, even if this thread last
+    // rendered an identical palette in a previously closed window.
+    CURRENT.set(None);
+    Ok(())
+}
+
+pub fn apply(ctx: &Context, o: &Options) {
+    let is_dark = match o.theme {
+        1 => false,
+        2 => true,
+        _ => ctx.system_theme() == Some(Theme::Dark),
+    };
+    let next = Some((appearance::palette(o, is_dark), is_dark));
+    if CURRENT.replace(next) == next {
+        return;
+    }
+    ctx.set_theme(if is_dark { Theme::Dark } else { Theme::Light });
     ctx.all_styles_mut(|style| {
-        style.visuals = Visuals::light();
+        style.visuals = if is_dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
         style.spacing.item_spacing = vec2(8., 6.);
         style.spacing.button_padding = vec2(10., 5.);
         style.spacing.interact_size = vec2(36., 28.);
@@ -82,34 +136,34 @@ pub fn fonts(ctx: &Context) -> Result<(), String> {
             .insert(TextStyle::Monospace, FontId::monospace(14.));
         let v = &mut style.visuals;
         v.override_text_color = None;
-        v.panel_fill = BG;
-        v.window_fill = PAPER;
-        v.extreme_bg_color = PAPER;
-        v.faint_bg_color = BG;
-        v.selection.bg_fill = Color32::from_rgb(183, 226, 216);
-        v.selection.stroke = Stroke::new(1_f32, JADE);
-        v.hyperlink_color = JADE;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, HAIR);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, INK);
+        v.panel_fill = canvas();
+        v.window_fill = paper();
+        v.extreme_bg_color = paper();
+        v.faint_bg_color = canvas();
+        v.selection.bg_fill = soft().lerp_to_gamma(accent(), 0.13);
+        v.selection.stroke = Stroke::new(1_f32, accent());
+        v.hyperlink_color = accent();
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, hair());
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, ink());
         for (item, fill, border) in [
             (
                 &mut v.widgets.inactive,
-                PAPER,
-                Color32::from_rgb(197, 211, 210),
+                paper(),
+                hair().lerp_to_gamma(muted(), 0.21),
             ),
-            (&mut v.widgets.hovered, BG, Color32::from_rgb(130, 165, 160)),
-            (&mut v.widgets.active, SOFT, JADE),
-            (&mut v.widgets.open, SOFT, JADE),
+            (&mut v.widgets.hovered, canvas(), muted()),
+            (&mut v.widgets.active, soft(), accent()),
+            (&mut v.widgets.open, soft(), accent()),
         ] {
             item.bg_fill = fill;
             item.weak_bg_fill = fill;
             item.bg_stroke = Stroke::new(1_f32, border);
-            item.fg_stroke = Stroke::new(1.3_f32, INK);
+            item.fg_stroke = Stroke::new(1.3_f32, ink());
             item.corner_radius = CornerRadius::same(6);
             item.expansion = 0.;
         }
     });
-    Ok(())
+    ctx.request_repaint();
 }
 // app.ico contains multiple PNG sizes so the taskbar and program icon agree.
 pub fn icon() -> Option<IconData> {
@@ -125,16 +179,16 @@ pub fn icon() -> Option<IconData> {
     None
 }
 pub fn action<'a>(s: &str) -> Button<'a> {
-    Button::new(RichText::new(s).color(PAPER).family(bold()).size(14.))
+    Button::new(RichText::new(s).color(on_accent()).family(bold()).size(14.))
         .min_size(vec2(100., 34.))
-        .fill(JADE)
+        .fill(accent())
         .stroke(Stroke::NONE)
         .corner_radius(7)
 }
 pub fn card() -> Frame {
     Frame::new()
-        .fill(PAPER)
-        .stroke(Stroke::new(1_f32, HAIR))
+        .fill(paper())
+        .stroke(Stroke::new(1_f32, hair()))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(16, 5))
 }
@@ -146,7 +200,7 @@ pub fn section(ui: &mut Ui, name: &str) {
 pub fn hairline(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
     ui.painter()
-        .hline(r.x_range(), r.center().y, Stroke::new(1_f32, HAIR));
+        .hline(r.x_range(), r.center().y, Stroke::new(1_f32, hair()));
 }
 pub fn row(
     ui: &mut Ui,
@@ -184,21 +238,24 @@ pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, label));
     let t = ui.ctx().animate_bool_with_time(response.id, *value, 0.11);
     let background = if *value {
-        JADE
+        accent()
     } else {
-        Color32::from_rgb(184, 197, 198)
+        hair().lerp_to_gamma(muted(), 0.33)
     };
     let hover = response.hovered() || response.has_focus();
     if hover {
         ui.painter().rect_stroke(
             r.expand(2.),
             13,
-            Stroke::new(1_f32, if *value { JADE } else { MUTED }),
+            Stroke::new(1_f32, if *value { accent() } else { muted() }),
             StrokeKind::Outside,
         );
     }
     ui.painter().rect_filled(r, 11, background);
-    ui.painter()
-        .circle_filled(pos2(r.left() + 11. + t * 16., r.center().y), 8., PAPER);
+    ui.painter().circle_filled(
+        pos2(r.left() + 11. + t * 16., r.center().y),
+        8.,
+        if *value { on_accent() } else { paper() },
+    );
     response.on_hover_cursor(CursorIcon::PointingHand)
 }

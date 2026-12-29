@@ -7,6 +7,8 @@ mod edit;
 mod frame;
 mod keys;
 mod panel;
+#[cfg(test)]
+mod preview_tests;
 mod server;
 mod service;
 mod status;

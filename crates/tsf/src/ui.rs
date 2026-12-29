@@ -2,6 +2,8 @@
 //! objects lose their document and command target immediately on dismissal.
 use super::*;
 use crate::{panel::Panel, service::State, status::Status};
+use modian_core::Candidate;
+use std::sync::Arc;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HICON, IMAGE_FLAGS, IMAGE_ICON, LoadImageW, SM_CXSMICON, SM_CYSMICON,
 };
@@ -32,7 +34,8 @@ struct Entries {
     draw: bool,
     doc: RefCell<Option<ITfDocumentMgr>>,
     index: Cell<u32>,
-    words: RefCell<Vec<String>>,
+    words: RefCell<Arc<Vec<Candidate>>>,
+    flags: Cell<u32>,
     pages: RefCell<Vec<u32>>,
 }
 impl Entries {
@@ -41,17 +44,32 @@ impl Entries {
         self.doc.take();
         self.words.take();
         self.pages.take();
+        self.flags.set(0);
         self.index.set(0)
     }
     fn publish(&self, e: &Engine, doc: Option<ITfDocumentMgr>) {
         self.index.set(e.selected() as u32);
-        self.words
-            .replace(e.list().iter().map(|v| v.text.clone()).collect());
-        self.pages.replace(
-            (0..e.list().len() as u32)
-                .step_by(e.options().page_size)
-                .collect(),
+        // Keep pagination set by the hosting application when only the
+        // selected index changes. Avoid making a second copy of every word.
+        let words = e.candidate_snapshot();
+        if Arc::ptr_eq(&self.words.borrow(), &words) {
+            self.flags.set(TF_CLUIE_SELECTION | TF_CLUIE_CURRENTPAGE);
+            return;
+        }
+        self.flags.set(
+            TF_CLUIE_DOCUMENTMGR
+                | TF_CLUIE_COUNT
+                | TF_CLUIE_SELECTION
+                | TF_CLUIE_STRING
+                | TF_CLUIE_PAGEINDEX
+                | TF_CLUIE_CURRENTPAGE,
         );
+        self.words.replace(words);
+        {
+            let mut pages = self.pages.borrow_mut();
+            pages.clear();
+            pages.extend((0..e.list().len() as u32).step_by(e.options().page_size));
+        }
         self.doc.replace(doc);
     }
     fn display(&self, show: bool) {
@@ -91,12 +109,7 @@ impl ITfUIElement_Impl for Candidates_Impl {
 }
 impl ITfCandidateListUIElement_Impl for Candidates_Impl {
     fn GetUpdatedFlags(&self) -> Result<u32> {
-        Ok(TF_CLUIE_DOCUMENTMGR
-            | TF_CLUIE_COUNT
-            | TF_CLUIE_SELECTION
-            | TF_CLUIE_STRING
-            | TF_CLUIE_PAGEINDEX
-            | TF_CLUIE_CURRENTPAGE)
+        Ok(self.list.flags.get())
     }
     fn GetDocumentMgr(&self) -> Result<ITfDocumentMgr> {
         self.list
@@ -116,7 +129,7 @@ impl ITfCandidateListUIElement_Impl for Candidates_Impl {
             .words
             .borrow()
             .get(i as usize)
-            .map(|s| BSTR::from(s.as_str()))
+            .map(|item| BSTR::from(item.text.as_str()))
             .ok_or_else(|| E_INVALIDARG.into())
     }
     fn GetPageIndex(&self, p: *mut u32, n: u32, total: *mut u32) -> Result<()> {
@@ -424,6 +437,7 @@ impl Ui {
                     doc: RefCell::default(),
                     index: Cell::default(),
                     words: RefCell::default(),
+                    flags: Cell::default(),
                     pages: RefCell::default(),
                 });
                 list.publish(e, doc);

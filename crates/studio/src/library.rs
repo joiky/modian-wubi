@@ -310,7 +310,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.add_sized(
                                     [66., 32.],
-                                    Label::new(RichText::new(code).monospace().color(JADE)),
+                                    Label::new(RichText::new(code).monospace().color(accent())),
                                 );
                                 let width = (ui.available_width() - 192.).max(95.);
                                 ui.add_sized([width, 32.], Label::new(word).truncate())
@@ -355,17 +355,17 @@ impl App {
                         let c = k as char;
                         let active = c == self.quick;
                         let bg = if active {
-                            JADE
+                            accent()
                         } else if o.quick.contains_key(&c) {
-                            SOFT
+                            soft()
                         } else {
-                            PAPER
+                            paper()
                         };
                         let btn = Button::new(
                             RichText::new(c.to_string()).monospace().color(if active {
-                                PAPER
+                                on_accent()
                             } else {
-                                JADE
+                                accent()
                             }),
                         )
                         .fill(bg)
@@ -742,7 +742,7 @@ impl App {
                     hairline(ui)
                 }
                 ui.horizontal(|ui| {
-                    ui.add_sized([158., 32.], Label::new(RichText::new(k).color(JADE)));
+                    ui.add_sized([158., 32.], Label::new(RichText::new(k).color(accent())));
                     ui.label(normal(*text));
                 });
             }

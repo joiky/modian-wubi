@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
+mod art;
 mod config;
+#[cfg(test)]
+mod gui_tests;
 mod library;
 mod pages;
 mod platform;
@@ -7,6 +10,7 @@ mod preferences;
 #[cfg(feature = "visual-tests")]
 mod screenshots;
 mod setup;
+mod skins;
 mod theme;
 mod trial;
 
@@ -96,13 +100,22 @@ impl App {
     }
     fn bottom(&mut self, ctx: &Context) {
         let dirty = self.repo.dirty();
+        if dirty
+            && !self.error
+            && matches!(
+                self.message.as_str(),
+                "设置已保存。结束当前编码后生效。" | "已撤销草稿改动。" | "已重新读取。"
+            )
+        {
+            self.message.clear();
+        }
         TopBottomPanel::bottom("bottom")
             .show_separator_line(false)
             .exact_height(60.)
             .frame(
                 Frame::new()
-                    .fill(PAPER)
-                    .stroke(Stroke::new(1_f32, HAIR))
+                    .fill(paper())
+                    .stroke(Stroke::new(1_f32, hair()))
                     .inner_margin(Margin::symmetric(24, 0)),
             )
             .show(ctx, |ui| {
@@ -143,11 +156,11 @@ impl App {
                             }
                         });
                     let color = if self.repo.blocked.is_some() || self.error {
-                        RED
+                        danger()
                     } else if dirty {
-                        JADE
+                        accent()
                     } else {
-                        MUTED
+                        muted()
                     };
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(Label::new(RichText::new(&text).size(13.).color(color)).truncate())
@@ -174,7 +187,7 @@ impl App {
                 if self.page != Page::Trial
                     && ui
                         .add(
-                            Button::new(RichText::new("输入试打  ›").color(JADE))
+                            Button::new(RichText::new("输入试打  ›").color(accent()))
                                 .min_size(vec2(98., 32.))
                                 .corner_radius(7),
                         )
@@ -198,7 +211,7 @@ impl App {
         ui.add_space(5.);
         if self.repo.blocked.is_some() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(RED, "无法读取完整配置，已保护原文件。");
+                ui.colored_label(danger(), "无法读取完整配置，已保护原文件。");
                 if ui.button("重新载入").clicked() {
                     self.reload()
                 }
@@ -219,6 +232,7 @@ impl App {
                     self.prefs(ui)
                 } else {
                     match self.page {
+                        Page::Skins => self.skins(ui),
                         Page::Words => self.library(ui),
                         Page::Quick => {
                             self.prefs(ui);
@@ -234,9 +248,35 @@ impl App {
             });
     }
 }
+impl App {
+    fn draw(&mut self, ctx: &Context) {
+        let appearance = |o: &modian_core::Options| (o.skin, o.theme, o.accent);
+        let before = appearance(&self.repo.draft.options);
+        theme::apply(ctx, &self.repo.draft.options);
+        if self.capture.is_some() {
+            self.capture_keys(ctx)
+        } else if self.expert.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S))
+        {
+            self.save()
+        }
+        self.sidebar(ctx);
+        self.bottom(ctx);
+        CentralPanel::default()
+            .frame(Frame::new().fill(canvas()).inner_margin(Margin {
+                left: 26,
+                right: 17,
+                top: 20,
+                bottom: 0,
+            }))
+            .show(ctx, |ui| self.content(ui));
+        if before != appearance(&self.repo.draft.options) {
+            ctx.request_discard("Refresh the whole window with the selected skin");
+        }
+    }
+}
 impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        Rgba::from(HAIR).to_array()
+        Rgba::from(hair()).to_array()
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         platform::bind(ctx);
@@ -252,22 +292,7 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if self.capture.is_some() {
-            self.capture_keys(ctx)
-        } else if self.expert.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S))
-        {
-            self.save()
-        }
-        self.sidebar(ctx);
-        self.bottom(ctx);
-        CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin {
-                left: 26,
-                right: 17,
-                top: 20,
-                bottom: 0,
-            }))
-            .show(ctx, |ui| self.content(ui));
+        self.draw(ctx);
         #[cfg(feature = "visual-tests")]
         if let Some(mut shots) = self.screens.take() {
             shots.tick(self, ctx);
@@ -308,6 +333,7 @@ fn show(code: u32, test: bool) -> Result<(), String> {
         Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx)?;
             let app = App::new(root, Page::start(code));
+            theme::apply(&cc.egui_ctx, &app.repo.draft.options);
             #[cfg(feature = "visual-tests")]
             let app = if test && code == 0 {
                 screenshots::start(app)

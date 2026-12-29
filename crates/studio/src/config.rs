@@ -3,7 +3,9 @@
 use modian_core::{Learning, MAX_ENTRIES, Options, PROFILE_LIMIT, valid_code, valid_entry};
 use modian_windows::store::{self, LEARN_FILES, LEARN_LIMIT, PROFILE};
 use std::{
+    borrow::Cow,
     collections::HashSet,
+    fmt::Write,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -17,21 +19,34 @@ type Bytes = [Vec<u8>; 3];
 type Result<T> = std::result::Result<T, String>;
 
 fn error(e: io::Error) -> String {
-    if e.raw_os_error() == Some(32) {
+    if matches!(e.raw_os_error(), Some(32 | 33)) {
         "词库正在由其他窗口更新，请稍后重试。".to_string()
     } else {
         e.to_string()
     }
 }
 fn read(dir: &Path) -> Result<Bytes> {
-    if dir.try_exists().map_err(error)? && !store::directory(dir).map_err(error)? {
-        return Err("设置目录不是普通文件夹。".into());
-    }
     let mut data = Bytes::default();
     for i in 0..3 {
         data[i] = store::optional(&dir.join(FILES[i]), LIMITS[i]).map_err(error)?;
     }
     Ok(data)
+}
+fn snapshot(dir: &Path) -> Result<Bytes> {
+    if !dir.try_exists().map_err(error)? {
+        return Ok(Bytes::default());
+    }
+    // Keep all three files from one save, but never parse or export under the lock.
+    let _guard = store::try_lock(dir).map_err(error)?;
+    read(dir)
+}
+
+fn section<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
+    // A shortcut or a user word can itself end with the literal marker text.
+    let (pos, _) = text
+        .match_indices(marker)
+        .find(|&(pos, _)| pos == 0 || text.as_bytes()[pos - 1] == b'\n')?;
+    Some((&text[..pos], &text[pos + marker.len()..]))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,29 +55,16 @@ pub struct Data {
     pub learning: [Vec<Learning>; 2],
 }
 impl Data {
-    fn decode(data: &Bytes) -> Result<Self> {
-        let options = store::read_options(&data[0], true).map_err(error)?;
-        let learning = [
-            store::read_learning(&data[1]).map_err(error)?,
-            store::read_learning(&data[2]).map_err(error)?,
-        ];
-        Ok(Self { options, learning })
-    }
-    fn encode(&self) -> Result<Bytes> {
-        self.options.validate()?;
-        let profile = self.options.serialize(true).into_bytes();
-        let data = [
-            profile,
-            store::encode_learning(&self.learning[0]).map_err(error)?,
-            store::encode_learning(&self.learning[1]).map_err(error)?,
-        ];
+    fn decode(data: [&[u8]; 3]) -> Result<Self> {
         if data.iter().zip(LIMITS).any(|(b, n)| b.len() > n) {
             return Err("设置或词库超过容量上限。".into());
         }
-        if Self::decode(&data)? != *self {
-            return Err("词库中有重复项，或快捷短语格式有误。".into());
-        }
-        Ok(data)
+        let options = store::read_options(data[0], true).map_err(error)?;
+        let learning = [
+            store::read_learning(data[1]).map_err(error)?,
+            store::read_learning(data[2]).map_err(error)?,
+        ];
+        Ok(Self { options, learning })
     }
     fn archive(&self) -> Result<String> {
         let mut text = String::from(ARCHIVE);
@@ -70,8 +72,7 @@ impl Data {
         for (header, group) in [SECTION, ALTERNATE].into_iter().zip(&self.learning) {
             text.push_str(header);
             for row in group {
-                text.push_str(&row.line());
-                text.push('\n')
+                writeln!(text, "{}\t{}\t{}", row.action, row.code, row.word).unwrap();
             }
         }
         if Self::unpack(text.as_bytes())? != *self {
@@ -85,29 +86,29 @@ impl Data {
         }
         let text = std::str::from_utf8(bytes)
             .map_err(|_| "备份应为 UTF-8 文本。")?
-            .trim_start_matches('\u{feff}')
-            .replace("\r\n", "\n");
+            .trim_start_matches('\u{feff}');
+        let normalized;
+        let text = if text.contains('\r') {
+            normalized = text.replace("\r\n", "\n");
+            &normalized
+        } else {
+            text
+        };
         let text = text
             .strip_prefix(ARCHIVE)
             .ok_or("请使用墨点五笔的完整备份文件。")?;
-        let (prefs, tables) = text
-            .split_once("\n# Modian learning 1\n")
-            .ok_or("缺少调序记录区。")?;
+        let (prefs, tables) = section(text, SECTION).ok_or("缺少调序记录区。")?;
         if !prefs.starts_with("# Modian Wubi ") || !prefs.contains("\n@mode=") {
             return Err("缺少输入方案。".into());
         }
-        let (first, second) = tables.split_once(ALTERNATE).unwrap_or((tables, ""));
-        if tables.contains(SECTION) || second.contains(ALTERNATE) || prefs.contains(ALTERNATE) {
+        let (first, second) = section(tables, ALTERNATE).unwrap_or((tables, ""));
+        if section(tables, SECTION).is_some()
+            || section(second, ALTERNATE).is_some()
+            || section(prefs, ALTERNATE).is_some()
+        {
             return Err("备份含有重复的词库。".into());
         }
-        let data = [
-            prefs.as_bytes().to_vec(),
-            first.as_bytes().to_vec(),
-            second.as_bytes().to_vec(),
-        ];
-        let decoded = Self::decode(&data)?;
-        decoded.encode()?;
-        Ok(decoded)
+        Self::decode([prefs.as_bytes(), first.as_bytes(), second.as_bytes()])
     }
     pub fn use_options(&mut self, mut options: Options) {
         options.user = std::mem::take(&mut self.options.user);
@@ -136,11 +137,14 @@ impl Repository {
         repo
     }
     pub fn reload(&mut self) -> Result<()> {
-        let raw = read(&self.root)?;
-        let saved = Data::decode(&raw)?;
-        self.draft = saved.clone();
-        self.raw = raw;
-        self.saved = saved;
+        let raw = snapshot(&self.root)?;
+        if raw != self.raw {
+            self.saved = Data::decode(raw.each_ref().map(Vec::as_slice))?;
+            self.raw = raw;
+        }
+        if self.dirty() {
+            self.draft.clone_from(&self.saved);
+        }
         self.blocked = None;
         Ok(())
     }
@@ -148,52 +152,76 @@ impl Repository {
         self.saved != self.draft
     }
     pub fn backup(&self) -> Result<String> {
-        let _guard = store::try_lock(&self.root).map_err(error)?;
-        Data::decode(&read(&self.root)?)?.archive()
+        let raw = snapshot(&self.root)?;
+        if raw == self.raw {
+            return self.saved.archive();
+        }
+        Data::decode(raw.each_ref().map(Vec::as_slice))?.archive()
     }
     pub fn save(&mut self) -> Result<()> {
-        self.apply(self.draft.clone(), false)
+        self.apply(None)
     }
     pub fn restore(&mut self, data: Data) -> Result<()> {
-        self.apply(data, true)
+        self.apply(Some(data))
     }
-    fn apply(&mut self, data: Data, full: bool) -> Result<()> {
+    fn apply(&mut self, restore: Option<Data>) -> Result<()> {
         if self.blocked.is_some() {
             return Err("当前文件无法完整读取，已停止写入。请先检查设置目录。".into());
         }
-        let encoded = data.encode()?;
-        let _guard = store::try_lock(&self.root).map_err(error)?;
-        let old = read(&self.root)?;
-        let mut new = old.clone();
+        let full = restore.is_some();
+        let data = restore.as_ref().unwrap_or(&self.draft);
+        let changed = [
+            full || self.saved.options != data.options,
+            full || self.saved.learning[0] != data.learning[0],
+            full || self.saved.learning[1] != data.learning[1],
+        ];
+        // Prepare only the modified sections before taking the writer lock.
+        let mut encoded = Bytes::default();
+        let mut options = None;
+        if changed[0] {
+            data.options.validate()?;
+            encoded[0] = data.options.serialize(true).into_bytes();
+            let checked = store::read_options(&encoded[0], true).map_err(error)?;
+            if checked != data.options {
+                return Err("词库中有重复项，或快捷短语格式有误。".into());
+            }
+            options = Some(checked);
+        }
+        for (i, group) in data.learning.iter().enumerate() {
+            if changed[i + 1] {
+                encoded[i + 1] = store::encode_learning(group).map_err(error)?;
+            }
+        }
+        let guard = store::try_lock(&self.root).map_err(error)?;
+        let mut raw = read(&self.root)?;
+        let mut external = [None, None];
+        let mut present = [false; 3];
         for i in 0..3 {
-            let changed = full
-                || if i == 0 {
-                    self.saved.options != data.options
-                } else {
-                    self.saved.learning[i - 1] != data.learning[i - 1]
-                };
-            if changed {
-                if self.raw[i] != old[i] {
+            if self.raw[i] != raw[i] {
+                if changed[i] {
                     return Err(format!(
                         "{} 已被其他窗口修改。请先导出草稿或重新载入，再保存。",
                         FILES[i]
                     ));
                 }
-                new[i].clone_from(&encoded[i]);
+                if i == 0 {
+                    options = Some(store::read_options(&raw[i], true).map_err(error)?);
+                } else {
+                    external[i - 1] = Some(store::read_learning(&raw[i]).map_err(error)?);
+                }
             }
-        }
-        let verified = Data::decode(&new)?;
-        let mut present = [false; 3];
-        for (i, file) in FILES.iter().enumerate() {
-            present[i] = self.root.join(file).try_exists().map_err(error)?;
+            if changed[i] {
+                present[i] =
+                    !raw[i].is_empty() || self.root.join(FILES[i]).try_exists().map_err(error)?;
+            }
         }
         let mut done: Vec<usize> = Vec::new();
         for i in [1, 2, 0] {
-            if new[i] == old[i] {
+            if !changed[i] || encoded[i] == raw[i] {
                 continue;
             }
             let path = self.root.join(FILES[i]);
-            let result = store::atomic_write(&path, &new[i]);
+            let result = store::atomic_write(&path, &encoded[i]);
             if let Err(e) = result {
                 let mut failed = false;
                 for j in done.into_iter().rev() {
@@ -201,7 +229,7 @@ impl Repository {
                     let result = if !present[j] {
                         fs::remove_file(file)
                     } else {
-                        store::atomic_write(&file, &old[j])
+                        store::atomic_write(&file, &raw[j])
                     };
                     if result.is_err() {
                         failed = true
@@ -210,13 +238,32 @@ impl Repository {
                 if failed {
                     self.blocked = Some("还原旧文件失败，请检查设置文件夹。".into());
                 }
-                return Err(error(e));
+                return Err(format!("保存 {} 失败。{}", FILES[i], error(e)));
             }
             done.push(i);
         }
-        self.raw = new;
-        self.saved = verified.clone();
-        self.draft = verified;
+        drop(guard);
+        for i in done {
+            raw[i] = std::mem::take(&mut encoded[i]);
+        }
+        self.raw = raw;
+        if let Some(data) = restore {
+            self.draft = data;
+        }
+        if let Some(options) = options {
+            if !changed[0] {
+                self.draft.options = options.clone();
+            }
+            self.saved.options = options;
+        }
+        for (i, rows) in external.into_iter().enumerate() {
+            if let Some(rows) = rows {
+                self.draft.learning[i] = rows.clone();
+                self.saved.learning[i] = rows;
+            } else if changed[i + 1] {
+                self.saved.learning[i].clone_from(&self.draft.learning[i]);
+            }
+        }
         Ok(())
     }
     pub fn export(&self, path: &Path, data: &str) -> Result<()> {
@@ -254,7 +301,7 @@ pub fn preset(expert: bool) -> Options {
         ..Default::default()
     }
 }
-fn decode_text(bytes: &[u8]) -> Result<String> {
+fn decode_text(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("词库超过 8 MiB，请只导入个人词条。".into());
     }
@@ -274,10 +321,12 @@ fn decode_text(bytes: &[u8]) -> Result<String> {
             .copied()
             .map(native)
             .collect();
-        return String::from_utf16(&text).map_err(|e| e.to_string());
+        return String::from_utf16(&text)
+            .map(Cow::Owned)
+            .map_err(|e| e.to_string());
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
-        return Ok(s.to_string());
+        return Ok(Cow::Borrowed(s));
     }
     let mut out = vec![0u16; bytes.len()];
     let n = unsafe {
@@ -293,7 +342,9 @@ fn decode_text(bytes: &[u8]) -> Result<String> {
     if n == 0 {
         return Err("无法识别文本编码，请使用 UTF-8、UTF-16 或 GB18030。".into());
     }
-    String::from_utf16(&out[..n as usize]).map_err(|e| e.to_string())
+    String::from_utf16(&out[..n as usize])
+        .map(Cow::Owned)
+        .map_err(|e| e.to_string())
 }
 pub type Words = Vec<(String, String)>;
 fn split_line(line: &str) -> Option<(String, String)> {
@@ -328,7 +379,8 @@ pub fn import(bytes: &[u8], existing: &Words) -> Result<(Words, usize)> {
     let text = decode_text(bytes)?;
     let lines = text.trim_start_matches('\u{feff}').lines();
     let mut header = lines.clone().any(|l| l.trim() == "...");
-    let mut seen: HashSet<_> = existing.iter().cloned().collect();
+    let known: HashSet<_> = existing.iter().collect();
+    let mut seen = HashSet::new();
     let mut rows = Vec::new();
     let mut skipped = 0;
     for s in lines {
@@ -342,9 +394,10 @@ pub fn import(bytes: &[u8], existing: &Words) -> Result<(Words, usize)> {
         }
         if line.len() <= 1024
             && let Some(row) = split_line(line)
+            && !known.contains(&row)
             && seen.insert(row.clone())
         {
-            if seen.len() > MAX_ENTRIES {
+            if known.len() + seen.len() > MAX_ENTRIES {
                 return Err("合并后将超过一万条，请只导入个人词库。".into());
             }
             rows.push(row)
@@ -356,8 +409,96 @@ pub fn import(bytes: &[u8], existing: &Words) -> Result<(Words, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // cargo test -p modian-studio --release --locked --offline synthetic_storage_cost -- --ignored --nocapture
+    // Each operation has one warmup and 31 samples. No timing threshold on shared hosts.
+    #[test]
+    #[ignore = "manual release timings using isolated synthetic data"]
+    fn synthetic_storage_cost() {
+        use std::{hint::black_box, time::Instant};
+        fn median(mut f: impl FnMut()) -> u128 {
+            f();
+            let mut times = Vec::new();
+            for _ in 0..31 {
+                let t = Instant::now();
+                f();
+                times.push(t.elapsed().as_nanos());
+            }
+            times.sort_unstable();
+            times[times.len() / 2]
+        }
+        for (users, rows) in [(10, 5), (10000, 2048)] {
+            let root = test_dir();
+            let mut repo = Repository::open(root.clone());
+            repo.draft.options.user = (0..users)
+                .map(|i| ("aaaa".to_string(), format!("模拟词库{i}")))
+                .collect();
+            for group in &mut repo.draft.learning {
+                *group = (0..rows)
+                    .map(|i| Learning::new('A', "khlg", &format!("模拟词条{i}")))
+                    .collect();
+            }
+            repo.save().unwrap();
+            let mut service = store::ProfileStore::new(root.clone());
+            let mut toggle = false;
+            let learning = median(|| {
+                toggle = !toggle;
+                black_box(
+                    service
+                        .apply(
+                            0,
+                            &[Learning::new(
+                                'P',
+                                "aaaa",
+                                if toggle { "甲词" } else { "乙词" },
+                            )],
+                        )
+                        .unwrap(),
+                );
+                black_box(service.learned(0).unwrap());
+            });
+            let cached = median(|| {
+                black_box(service.learned(0).unwrap());
+            });
+            let empty = median(|| {
+                repo.save().unwrap();
+            });
+            let dirty = median(|| {
+                for _ in 0..32 {
+                    black_box(black_box(&repo).dirty());
+                }
+            }) / 32;
+            let save = median(|| {
+                repo.draft.options.bold ^= true;
+                repo.save().unwrap();
+            });
+            let autosave = median(|| {
+                repo.draft.learning[0].rotate_left(1);
+                repo.save().unwrap();
+            });
+            let read = median(|| {
+                repo.reload().unwrap();
+            });
+            let open = median(|| {
+                let fresh = Repository::open(root.clone());
+                assert!(fresh.blocked.is_none());
+                black_box(fresh);
+            });
+            let backup = median(|| {
+                black_box(repo.backup().unwrap());
+            });
+            let bytes = repo.backup().unwrap();
+            let unpack = median(|| {
+                black_box(Data::unpack(bytes.as_bytes()).unwrap());
+            });
+            assert_eq!(Data::unpack(bytes.as_bytes()).unwrap(), repo.saved);
+            eprintln!(
+                "users={users} rows/table={rows} median_ns learning_and_poll={learning} cached_poll={cached} dirty={dirty} unchanged_save={empty} options_save={save} learning_save={autosave} reload={read} open={open} backup={backup} unpack={unpack}"
+            );
+        }
+    }
     #[test]
     fn schemes_and_legacy_archive() {
         let mut d = Data {
@@ -384,6 +525,22 @@ mod tests {
         );
     }
     #[test]
+    fn archive_markers_inside_words_are_plain_text() {
+        let mut data = Data::default();
+        data.options.quick.insert('q', ALTERNATE.trim_end().into());
+        for header in [SECTION, ALTERNATE] {
+            data.options
+                .user
+                .push(("aaa".into(), header.trim_end().into()));
+            for group in &mut data.learning {
+                group.push(Learning::new('A', "khlg", header.trim_end()));
+            }
+        }
+        let text = data.archive().unwrap();
+        assert_eq!(Data::unpack(text.as_bytes()).unwrap(), data);
+        assert!(Data::unpack(format!("{text}{SECTION}").as_bytes()).is_err());
+    }
+    #[test]
     fn personal_import_and_encodings() {
         let s = "---\nname: demo\n...\n你好\tWQVB\t3\nwqvb=你好\nkhlg = 中国\n您好 wqvb 182\nxz0x\t无效";
         let (words, bad) = import(s.as_bytes(), &vec![]).unwrap();
@@ -393,19 +550,48 @@ mod tests {
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(import(&bytes, &vec![]).unwrap().0, words);
+        let (extra, skipped) = import(s.as_bytes(), &words).unwrap();
+        assert!(extra.is_empty());
+        assert_eq!(skipped, 5);
         assert_eq!(
             import(b"khlg\t\xd6\xd0\xb9\xfa", &vec![]).unwrap().0[0].1,
             "中国"
         );
     }
-    #[test]
-    fn protect_concurrent_changes() {
+    pub(crate) struct TestDir(PathBuf);
+    impl std::ops::Deref for TestDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            for name in [PROFILE, LEARN_FILES[0], LEARN_FILES[1], "learning.lock"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let result = fs::remove_dir(&self.0);
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+    pub(crate) fn test_dir() -> TestDir {
         let dir = std::env::temp_dir().join(format!(
-            "modian-studio-test-{}-{:?}",
+            "modian-studio-test-{}-{:?}-{}",
             std::process::id(),
-            std::thread::current().id()
+            std::thread::current().id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&dir).unwrap();
+        TestDir(dir)
+    }
+    #[test]
+    fn protect_concurrent_changes() {
+        let dir = test_dir();
         let mut a = Repository::open(dir.clone());
         let mut b = Repository::open(dir.clone());
         a.draft.options = preset(true);
@@ -427,6 +613,69 @@ mod tests {
         assert_eq!(archive, b.backup().unwrap());
         assert!(!b.dirty());
         assert!(b.export(&dir.join("profile.tsv"), "").is_err());
-        fs::remove_dir_all(dir).unwrap();
+        b.draft.options.mode = 2;
+        assert!(b.dirty());
+        b.reload().unwrap();
+        assert!(!b.dirty());
+        assert_eq!(archive, b.backup().unwrap());
+    }
+
+    #[test]
+    fn failed_save_rolls_back_both_existing_and_missing_sections() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let dir = test_dir();
+        let mut repo = Repository::open(dir.clone());
+        repo.draft.options.mode = 1;
+        repo.draft.learning[0].push(Learning::new('A', "aa", "旧"));
+        repo.save().unwrap();
+        let before = repo.backup().unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join(PROFILE))
+            .unwrap();
+        repo.draft.options.mode = 2;
+        repo.draft.learning[0].clear();
+        repo.draft.learning[1].push(Learning::new('H', "aa", "新"));
+        assert!(repo.save().is_err());
+        drop(held);
+        assert!(repo.dirty());
+        assert!(!dir.join(LEARN_FILES[1]).exists());
+        assert_eq!(repo.backup().unwrap(), before);
+        repo.save().unwrap();
+        assert_eq!(Repository::open(dir.clone()).saved, repo.draft);
+    }
+
+    #[test]
+    fn busy_or_invalid_external_files_never_partially_replace_a_draft() {
+        let dir = test_dir();
+        let mut repo = Repository::open(dir.clone());
+        repo.draft.options.user.push(("aa".into(), "初始".into()));
+        repo.save().unwrap();
+        repo.draft.options.bold = true;
+        let lock = store::try_lock(&dir).unwrap();
+        assert!(repo.reload().is_err());
+        assert!(repo.backup().is_err());
+        assert!(repo.dirty());
+        drop(lock);
+
+        let external = dir.join(LEARN_FILES[1]);
+        store::atomic_write(&external, b"bad").unwrap();
+        assert!(repo.save().is_err());
+        assert_eq!(fs::read(dir.join(PROFILE)).unwrap(), repo.raw[0]);
+        assert_eq!(fs::read(&external).unwrap(), b"bad");
+        assert!(repo.dirty());
+        fs::remove_file(external).unwrap();
+        repo.save().unwrap();
+        assert!(repo.saved.options.bold);
+
+        let mut second = Repository::open(dir.clone());
+        second.draft.options.mode = 2;
+        second.save().unwrap();
+        repo.draft.learning[1].push(Learning::new('P', "aa", "并发"));
+        repo.save().unwrap();
+        assert_eq!(repo.saved.options.mode, 2);
+        assert_eq!(repo.draft, Repository::open(dir.clone()).saved);
     }
 }

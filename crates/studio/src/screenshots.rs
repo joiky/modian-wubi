@@ -1,6 +1,12 @@
 //! Compiled only for the local graphics review. Uses an isolated, empty
 //! profile and captures only the client area rendered by this process.
-use crate::{App, pages::PAGES};
+use crate::{
+    App,
+    pages::{PAGES, Page},
+};
+use modian_core::appearance::SKINS;
+const NORMAL: usize = PAGES.len() * 2;
+const SHOTS: usize = NORMAL + SKINS.len() * 2 + 4;
 use eframe::{egui::*, icon_data::IconDataExt};
 use std::{fs, path::PathBuf};
 pub struct Screens {
@@ -11,6 +17,8 @@ pub struct Screens {
 pub fn start(mut app: App) -> App {
     let folder = PathBuf::from("build/ui-test");
     fs::create_dir_all(&folder).unwrap();
+    app.repo.draft.options.theme = 1;
+    app.repo.saved.options.theme = 1;
     app.system = crate::setup::Status::Installed;
     app.screens = Some(Screens {
         index: 0,
@@ -21,7 +29,8 @@ pub fn start(mut app: App) -> App {
 }
 impl Screens {
     pub fn tick(&mut self, app: &mut App, ctx: &Context) {
-        if self.index >= PAGES.len() * 2 {
+        if self.index >= SHOTS {
+            app.repo.draft = app.repo.saved.clone();
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
@@ -41,15 +50,26 @@ impl Screens {
                 rgba: image.pixels.iter().flat_map(|c| c.to_array()).collect(),
             };
             fs::write(
-                self.folder.join(format!(
-                    "{}{:?}.png",
-                    if self.index >= PAGES.len() {
-                        "Min-"
-                    } else {
-                        ""
-                    },
-                    PAGES[self.index % PAGES.len()]
-                )),
+                self.folder.join(if self.index < NORMAL {
+                    format!(
+                        "{}{:?}.png",
+                        if self.index >= PAGES.len() {
+                            "Min-"
+                        } else {
+                            ""
+                        },
+                        PAGES[self.index % PAGES.len()]
+                    )
+                } else if self.index < SHOTS - 4 {
+                    let i = self.index - NORMAL;
+                    format!(
+                        "Skin-{:02}-{}.png",
+                        i / 2,
+                        if i % 2 == 1 { "dark" } else { "light" }
+                    )
+                } else {
+                    format!("Dark-{:?}.png", app.page)
+                }),
                 data.to_png_bytes().unwrap(),
             )
             .unwrap();
@@ -58,17 +78,36 @@ impl Screens {
             if self.index == PAGES.len() {
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(770., 540.)));
             }
-            if self.index < PAGES.len() * 2 {
+            if self.index < NORMAL {
                 app.go(PAGES[self.index % PAGES.len()]);
                 if app.page == crate::pages::Page::Trial {
                     app.trial.demo()
                 }
+            } else if self.index < SHOTS {
+                if self.index == NORMAL {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(960., 736.)));
+                }
+                if self.index < SHOTS - 4 {
+                    let i = self.index - NORMAL;
+                    app.repo.draft.options.skin = i / 2;
+                    app.repo.draft.options.theme = 1 + i % 2;
+                    app.go(Page::Skins);
+                } else {
+                    app.repo.draft.options.skin = 5;
+                    app.repo.draft.options.theme = 2;
+                    app.go([Page::Main, Page::Trial, Page::Marks, Page::Panel]
+                        [self.index - (SHOTS - 4)]);
+                    if app.page == Page::Trial {
+                        app.trial.demo()
+                    }
+                }
             } else {
+                app.repo.draft = app.repo.saved.clone();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
         self.ticks += 1;
-        if self.ticks == 9 {
+        if self.ticks == 7 {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
         }
         if self.ticks > 300 {

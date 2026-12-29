@@ -172,7 +172,7 @@ impl Engine {
                 && !o.full_width
                 && !self.composing()
                 && matches!(key, Key::Char('A'..='Z')))
-                || self.trigger(key.printable(), false) && key.printable().is_some()
+                || key.printable().is_some() && self.trigger(key.printable(), false)
             {
                 self.stage = Stage::English;
                 self.prefixed = false;
@@ -242,10 +242,10 @@ impl Engine {
         self.code.push(c);
         self.refresh();
         if o.erase_invalid
-            && !self.trigger(None, true)
             && self.code.len() >= 3
             && !self.pinyin()
             && self.candidates.is_empty()
+            && !self.trigger(None, true)
             && !self.table.has_prefix(&self.code, false)
             && (o.mode != 0 || !self.table.has_prefix(&self.code, true))
         {
@@ -255,9 +255,9 @@ impl Engine {
             self.cancel();
         }
         if o.automatic
-            && !self.trigger(None, true)
             && self.code.len() == 4
             && self.candidates.len() == 1
+            && !self.trigger(None, true)
             && matches!(self.candidates[0].source, Source::Wubi | Source::User)
         {
             prior += &self.pick(0);
@@ -265,7 +265,7 @@ impl Engine {
         prior
     }
     pub(crate) fn normal(&mut self, key: Key) -> Option<String> {
-        let o = self.options.clone();
+        let o = &self.options;
         let size = o.page_size;
         let start = self.page() * size;
         if let Key::Char(c) = key

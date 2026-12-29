@@ -345,17 +345,17 @@ impl App {
                         ui.label(
                             RichText::new("直接输入编码，或点击下方示例")
                                 .size(19.)
-                                .color(MUTED),
+                                .color(muted()),
                         );
                     } else {
-                        ui.label(RichText::new(&t.text).size(22.).color(INK));
+                        ui.label(RichText::new(&t.text).size(22.).color(ink()));
                     }
                 });
             let e = &t.engine;
             let mut pick = None;
             let mut change = None;
             Frame::new()
-                .fill(BG)
+                .fill(canvas())
                 .corner_radius(7)
                 .inner_margin(12)
                 .show(ui, |ui| {
@@ -363,13 +363,13 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(if e.composing() {
-                                e.code()
+                                e.panel_code()
                             } else {
                                 "等待输入"
                             })
                             .monospace()
                             .size(16.)
-                            .color(JADE),
+                            .color(accent()),
                         );
                         if e.composing() {
                             ui.label(note(e.description()));
@@ -386,7 +386,13 @@ impl App {
                             });
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
+                    let o = e.options();
+                    let layout = if o.vertical {
+                        Layout::top_down(Align::Min)
+                    } else {
+                        Layout::left_to_right(Align::Center).with_main_wrap(true)
+                    };
+                    ui.with_layout(layout, |ui| {
                         ui.set_min_height(37.);
                         if !e.composing() {
                             ui.label(note("空格确认首选，按数字选词，Esc 取消。"));
@@ -394,26 +400,27 @@ impl App {
                             ui.label("继续输入编码，或按退格修正。");
                         }
                         for (i, item) in e.page_items().iter().enumerate() {
-                            let index = e.page() * e.options().page_size + i;
-                            let text = format!(
-                                "{}  {}{}",
-                                i + 1,
-                                item.text,
-                                if item.hint != e.code() && e.options().show_code {
-                                    format!("   {}", item.hint)
-                                } else {
-                                    String::new()
-                                }
-                            );
-                            let active = index == e.selected();
-                            let b = Button::new(RichText::new(text).size(16.).color(if active {
-                                PAPER
+                            let index = e.page() * o.page_size + i;
+                            let mut text = if o.show_number {
+                                format!("{}  {}", i + 1, item.text)
                             } else {
-                                INK
-                            }))
-                            .fill(if active { JADE } else { PAPER })
-                            .stroke(Stroke::NONE);
-                            if ui.add(b).clicked() {
+                                item.text.clone()
+                            };
+                            let hint = e.candidate_hint(item);
+                            if !hint.is_empty() {
+                                text.push_str("   ");
+                                text.push_str(hint);
+                            }
+                            if crate::skins::candidate(
+                                ui,
+                                o,
+                                &text,
+                                index == e.selected(),
+                                o.font_size as f32,
+                                o.mouse_select,
+                            )
+                            .clicked()
+                            {
                                 pick = Some(index)
                             }
                         }
@@ -438,7 +445,7 @@ impl App {
                 row(ui, &word, desc, 158., |ui| {
                     if ui
                         .add(
-                            Button::new(RichText::new(&code).monospace().color(JADE))
+                            Button::new(RichText::new(&code).monospace().color(accent()))
                                 .min_size(vec2(112., 30.)),
                         )
                         .clicked()

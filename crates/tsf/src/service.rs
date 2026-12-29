@@ -67,10 +67,14 @@ pub struct State {
     id: Cell<u32>,
     flags: Cell<u32>,
     active: Cell<bool>,
+    key_focus: Cell<bool>,
+    thread_focus: Cell<bool>,
     session: RefCell<Option<Session>>,
     context: RefCell<Option<ITfContext>>,
     sinks: RefCell<Vec<Subscription>>,
-    pub engine: RefCell<Engine>,
+    // A COM callback can re-enter while we publish a list or move a window.
+    // Keep its immutable view alive without cloning every candidate string.
+    pub engine: RefCell<Rc<Engine>>,
     pub chinese: Cell<bool>,
     pub key_state: Keys,
     pub preedit: Preedit,
@@ -90,10 +94,12 @@ impl State {
             id: Cell::default(),
             flags: Cell::default(),
             active: Cell::default(),
+            key_focus: Cell::default(),
+            thread_focus: Cell::default(),
             session: RefCell::default(),
             context: RefCell::default(),
             sinks: RefCell::default(),
-            engine: RefCell::new(Engine::new(Options::default(), host::services())),
+            engine: RefCell::new(Rc::new(Engine::new(Options::default(), host::services()))),
             chinese: Cell::new(true),
             key_state: Keys::default(),
             preedit: Preedit::default(),
@@ -109,6 +115,12 @@ impl State {
     }
     pub fn usable(&self) -> bool {
         self.active.get() && self.flags.get() & TF_TMF_SECUREMODE == 0
+    }
+    pub fn can_input(&self) -> bool {
+        self.usable() && self.key_focus.get() && self.thread_focus.get()
+    }
+    pub fn engine_mut(&self) -> std::cell::RefMut<'_, Engine> {
+        std::cell::RefMut::map(self.engine.borrow_mut(), Rc::make_mut)
     }
     pub fn has_context(&self) -> bool {
         self.context.borrow().is_some()
@@ -134,7 +146,7 @@ impl State {
         }
         self.key_state.clear();
         let temporary = {
-            let mut e = self.engine.borrow_mut();
+            let mut e = self.engine_mut();
             let was = e.once() || e.stage() == Stage::English;
             e.reset();
             was
@@ -152,12 +164,16 @@ impl State {
         drop(old);
         self.preedit.abandon(ctx.as_ref(), self.id.get());
     }
-    pub fn focus(&self, active: bool) {
+    pub fn key_focus(&self, active: bool) {
+        self.key_focus.set(active);
+        self.focus(active)
+    }
+    fn focus(&self, active: bool) {
         if !active {
             self.abandon(true);
             self.key_state.focus_lost();
             self.ui.lose_focus()
-        } else if self.usable() {
+        } else if self.can_input() {
             self.status(false)
         }
     }
@@ -180,7 +196,7 @@ impl State {
         let changed = {
             let mut store = self.store.borrow_mut();
             let Some(store) = store.as_mut() else { return };
-            let mut e = self.engine.borrow_mut();
+            let mut e = self.engine_mut();
             let mut changed = false;
             if let Ok(Some(o)) = store.config() {
                 if o.start_english != e.options().start_english {
@@ -255,7 +271,22 @@ impl State {
                 if !self.engine.borrow().composing() && !self.pending() {
                     return Err(E_UNEXPECTED.into());
                 }
-                self.request(&ctx, c)?;
+                // The displayed list predates any queued text. A click on
+                // that list must never select the same index in a new word.
+                // Consecutive Select and Finalize on one list are valid.
+                if matches!(c, Command::Input(Key::Select(_) | Key::Choose(_)))
+                    && self
+                        .requests
+                        .borrow()
+                        .queue
+                        .iter()
+                        .any(|cmd| !matches!(cmd, Command::Input(Key::Select(_))))
+                {
+                    return Err(E_UNEXPECTED.into());
+                }
+                if !self.request(&ctx, c)? {
+                    return Err(E_UNEXPECTED.into());
+                }
                 Ok(())
             }
             _ => {
@@ -270,7 +301,7 @@ impl State {
                     _ => return Err(E_INVALIDARG.into()),
                 }
                 self.abandon(true);
-                self.engine.borrow_mut().configure(o);
+                self.engine_mut().configure(o);
                 self.write_mode(true);
                 Ok(())
             }
@@ -281,11 +312,14 @@ impl State {
     // burst. Escape, focus loss and a failed recovery invalidate its ticket.
     // Reading a selection while deciding between candidates never expires.
     pub fn request(&self, ctx: &ITfContext, command: Command) -> Result<bool> {
-        if !self.usable() {
+        if !self.can_input() {
             return Ok(false);
         }
         if !self.same(ctx) {
             self.abandon(true);
+            if !self.can_input() || self.has_context() {
+                return Ok(false);
+            }
             self.context.replace(Some(ctx.clone()));
         }
         let cancel = command == Command::Input(Key::Escape);
@@ -410,14 +444,14 @@ impl State {
         };
         let epoch = self.epoch.get();
         let current = || self.same(ctx) && self.epoch.get() == epoch;
-        if !edit::accepts(ctx) || edit::sensitive(ctx, ec) || !current() {
+        if !edit::accepts(ctx) || !self.preedit.can_write(ctx, ec) || !current() {
             if current() {
                 self.abandon(true)
             }
             return Ok(false);
         }
-        let mut next = self.engine.borrow().clone();
-        let temporary = next.once() || next.stage() == Stage::English;
+        let mut next = self.engine.borrow().as_ref().clone();
+        let prior_mode = next.once() || self.chinese.get() && next.stage() != Stage::English;
         let flip = c == Command::FinishSwitch;
         let mut key = match c {
             Command::Input(k) => k,
@@ -475,14 +509,7 @@ impl State {
         if flip {
             next.cancel()
         }
-        self.preedit.render(
-            ctx,
-            ec,
-            &edit::relay(),
-            &commit,
-            next.inline_text(),
-            current,
-        )?;
+        self.preedit.render(ctx, ec, &commit, &next, current)?;
         if !current() {
             return Ok(true);
         }
@@ -492,6 +519,7 @@ impl State {
             if let Some(store) = self.store.borrow_mut().as_mut() {
                 match store.apply(next.options().table, &changes) {
                     Ok(rows) => next.set_learned(rows),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(_) => warn = true,
                 }
             } else {
@@ -501,13 +529,16 @@ impl State {
         self.key_state
             .digit
             .set(blank && matches!(key, Key::Char('0'..='9') | Key::Wide('0'..='9')));
+        let next = Rc::new(next);
         self.engine.replace(next.clone());
         if flip {
             self.chinese.set(!self.chinese.get());
             self.write_mode(true)
-        } else if next.once() || next.stage() == Stage::English || temporary {
-            self.ui
-                .set_mode(next.once() || self.chinese.get() && next.stage() != Stage::English)
+        } else {
+            let mode = next.once() || self.chinese.get() && next.stage() != Stage::English;
+            if mode != prior_mode {
+                self.ui.set_mode(mode)
+            }
         }
         let o = next.options();
         if key.printable().is_some() && next.stage() == Stage::Normal {
@@ -553,7 +584,13 @@ impl State {
             }
             // During a burst the editor only needs the final candidate paint.
             if self.requests.borrow().queue.is_empty() {
-                let (owner, bounds) = edit::caret(ctx, ec, o.force_follow && o.follow);
+                // A host-owned list never draws our popup. Asking the text
+                // store for screen bounds can force a synchronous layout.
+                let (owner, bounds) = if self.flags.get() & TF_TMF_UIELEMENTENABLEDONLY == 0 {
+                    edit::caret(ctx, ec, o.force_follow && o.follow)
+                } else {
+                    (HWND::default(), RECT::default())
+                };
                 if current() {
                     self.ui.show(&next, ctx, owner, bounds)?
                 }
@@ -687,11 +724,13 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
                 }
             }
             s.key_state.focus_lost();
-            s.store.take();
+            if let Some(mut store) = s.store.take() {
+                let _ = store.flush_pending();
+            }
             s.id.set(0);
             s.flags.set(0);
             s.engine
-                .replace(Engine::new(Options::default(), host::services()));
+                .replace(Rc::new(Engine::new(Options::default(), host::services())));
             Ok(())
         })
     }
@@ -706,6 +745,10 @@ impl ITfTextInputProcessorEx_Impl for Service_Impl {
         let hr = guarded(|| {
             s.id.set(id);
             s.flags.set(flags);
+            // Some hosts deliver no initial focus notification. Once a sink
+            // reports a loss, wait for that same sink to restore focus.
+            s.key_focus.set(true);
+            s.thread_focus.set(true);
             if !s.usable() {
                 return Ok(());
             }
@@ -828,7 +871,20 @@ impl ITfThreadMgrEventSink_Impl for Service_Impl {
     }
     fn OnPushContext(&self, ctx: Ref<ITfContext>) -> Result<()> {
         guarded(|| {
-            if !ctx.as_ref().is_some_and(|c| self.state.same(c)) {
+            // Thread-manager sinks also receive pushes for background
+            // documents. Only a new top on our own stack displaces us.
+            let active = self.state.context.borrow().clone();
+            let Some(active) = active else { return Ok(()) };
+            let unrelated = ctx.as_ref().is_some_and(|pushed| {
+                self.state.same(pushed)
+                    || unsafe {
+                        active
+                            .GetDocumentMgr()
+                            .and_then(|a| pushed.GetDocumentMgr().map(|b| a.as_raw() != b.as_raw()))
+                    }
+                    .unwrap_or(false)
+            });
+            if !unrelated && self.state.same(&active) {
                 self.state.abandon(true)
             }
             Ok(())
@@ -846,12 +902,14 @@ impl ITfThreadMgrEventSink_Impl for Service_Impl {
 impl ITfThreadFocusSink_Impl for Service_Impl {
     fn OnSetThreadFocus(&self) -> Result<()> {
         guarded(|| {
+            self.state.thread_focus.set(true);
             self.state.focus(true);
             Ok(())
         })
     }
     fn OnKillThreadFocus(&self) -> Result<()> {
         guarded(|| {
+            self.state.thread_focus.set(false);
             self.state.focus(false);
             Ok(())
         })
@@ -939,7 +997,7 @@ impl ITfCompartmentEventSink_Impl for Service_Impl {
                 if change_width {
                     let mut o = s.engine.borrow().options().clone();
                     o.full_width = wide;
-                    s.engine.borrow_mut().configure(o);
+                    s.engine_mut().configure(o);
                 }
                 s.chinese.set(native);
                 if open && native {

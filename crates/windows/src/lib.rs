@@ -108,16 +108,41 @@ impl Page {
         if !store::regular(&exe)? || !store::directory(&root)? {
             return Err(io::Error::other("设置程序路径无效"));
         }
-        let p = std::process::Command::new(exe)
-            .arg(match self {
-                Self::Settings => "--settings",
-                Self::Dictionary => "--dictionary",
-                Self::Trial => "--trial",
-            })
-            .current_dir(root)
-            .spawn()?;
+        let mut command = OsString::from("\"");
+        command.push(&exe);
+        command.push(match self {
+            Self::Settings => "\" --settings",
+            Self::Dictionary => "\" --dictionary",
+            Self::Trial => "\" --trial",
+        });
+        let mut command = wide(command);
+        let start = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut process = PROCESS_INFORMATION::default();
+        // A text service runs in the caller's process. Never inherit handles
+        // from that process: a redirected pipe would stay open until the
+        // settings window closes, even after the original program exits.
         unsafe {
-            AllowSetForegroundWindow(p.id());
+            if CreateProcessW(
+                wide(exe).as_ptr(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                0,
+                null(),
+                wide(root).as_ptr(),
+                &start,
+                &mut process,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            AllowSetForegroundWindow(process.dwProcessId);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
         }
         Ok(())
     }

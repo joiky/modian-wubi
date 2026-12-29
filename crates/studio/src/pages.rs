@@ -4,6 +4,7 @@ use eframe::egui::*;
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum Page {
     Main,
+    Skins,
     Commit,
     Keys,
     Shortcuts,
@@ -18,9 +19,9 @@ pub enum Page {
     Help,
 }
 use Page::*;
-pub const PAGES: [Page; 13] = [
-    Main, Commit, Keys, Shortcuts, Panel, Marks, Symbols, Lexicon, Words, Quick, Schemes, Trial,
-    Help,
+pub const PAGES: [Page; 14] = [
+    Main, Skins, Commit, Keys, Shortcuts, Panel, Marks, Symbols, Lexicon, Words, Quick, Schemes,
+    Trial, Help,
 ];
 impl Page {
     pub fn start(code: u32) -> Self {
@@ -34,6 +35,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Main => "常用设置",
+            Skins => "皮肤与外观",
             Commit => "编码与上屏",
             Keys => "按键操作",
             Shortcuts => "快捷键",
@@ -51,6 +53,7 @@ impl Page {
     pub fn tab(self) -> &'static str {
         match self {
             Main => "常用",
+            Skins => "皮肤",
             Commit => "上屏",
             Keys => "按键",
             Shortcuts => "快捷键",
@@ -65,6 +68,7 @@ impl Page {
     pub fn intro(self) -> &'static str {
         match self {
             Main => "选择输入方案，调整中英文切换和标点习惯。",
+            Skins => "点击皮肤即时预览，保存后应用到候选窗和状态栏。",
             Commit => "控制什么时候显示候选、确认编码或继续输入。",
             Keys => "自定义引导键、选重键、翻页与临时输入方式。",
             Shortcuts => "点击右侧按键框，再按下组合键。Backspace 清除，Esc 取消。",
@@ -108,6 +112,20 @@ fn glyph(ui: &Ui, page: Page, center: Pos2, color: Color32) {
                 ring(x, y, 1.7);
                 line(x + 2., y, 7., y)
             }
+        }
+        Skins => {
+            // A half-open folding fan.
+            let pivot = at(0., 6.);
+            let rays: Vec<_> = (-2..=2)
+                .map(|n| {
+                    let a = n as f32 * 0.37;
+                    let tip = pivot + vec2(a.sin(), -a.cos()) * 12.;
+                    p.line_segment([pivot, tip], s);
+                    tip
+                })
+                .collect();
+            p.add(Shape::line(rays, s));
+            dot(0., 6.5, 1.5);
         }
         Commit => {
             line(-7., -6., 5., -6.);
@@ -215,20 +233,25 @@ impl App {
             .exact_width(190.)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(PAPER).stroke(Stroke::new(1_f32, HAIR)))
+            .frame(
+                Frame::new()
+                    .fill(paper())
+                    .stroke(Stroke::new(1_f32, hair())),
+            )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
-                ui.add_space(18.);
+                let small = ui.available_height() < 650.;
+                ui.spacing_mut().item_spacing.y = if small { 1. } else { 2. };
+                ui.add_space(if small { 11. } else { 18. });
                 ui.horizontal(|ui| {
                     ui.add_space(16.);
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
-                    ui.painter().rect_filled(r, 10, JADE);
+                    ui.painter().rect_filled(r, 10, accent());
                     ui.painter().text(
                         r.center(),
                         Align2::CENTER_CENTER,
                         "墨",
                         FontId::new(22., FontFamily::Name("Strong".into())),
-                        PAPER,
+                        on_accent(),
                     );
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
@@ -236,7 +259,7 @@ impl App {
                         ui.label(note(format!("Windows  ·  {}", modian_windows::VERSION)));
                     });
                 });
-                ui.add_space(15.);
+                ui.add_space(if small { 10. } else { 15. });
                 ui.horizontal(|ui| {
                     ui.add_space(12.);
                     let edit = ui.add(
@@ -256,35 +279,43 @@ impl App {
                         self.search.clear();
                     }
                 });
-                ui.add_space(12.);
+                ui.add_space(if small { 8. } else { 12. });
+                let gap = if small { 4. } else { 12. };
+                let row_height = ((ui.available_height() - gap * 4. - 18.) / PAGES.len() as f32
+                    - ui.spacing().item_spacing.y)
+                    .floor()
+                    .clamp(26., 36.);
                 ScrollArea::vertical()
                     .id_salt("side-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for page in PAGES {
                             if matches!(page, Lexicon | Trial) {
-                                ui.add_space(6.);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(14.);
-                                    ui.set_width(156.);
-                                    hairline(ui);
-                                });
-                                ui.add_space(6.);
+                                ui.add_space(gap);
+                                let (rule, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 1.),
+                                    Sense::hover(),
+                                );
+                                ui.painter().hline(
+                                    rule.shrink2(vec2(16., 0.)).x_range(),
+                                    rule.center().y,
+                                    Stroke::new(1_f32, hair()),
+                                );
+                                ui.add_space(gap);
                             }
                             let active = self.page == page && self.search.trim().is_empty();
                             let (r, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 36.),
+                                vec2(ui.available_width(), row_height),
                                 Sense::click(),
                             );
                             let r = r.shrink2(vec2(10., 0.));
-                            let color = if active {
-                                JADE
-                            } else {
-                                Color32::from_rgb(60, 80, 81)
-                            };
+                            let color = if active { accent() } else { ink() };
                             if active || response.hovered() || response.has_focus() {
-                                ui.painter()
-                                    .rect_filled(r, 7, if active { SOFT } else { BG });
+                                ui.painter().rect_filled(
+                                    r,
+                                    7,
+                                    if active { soft() } else { canvas() },
+                                );
                             }
                             glyph(ui, page, pos2(r.left() + 22., r.center().y), color);
                             let font = if active {
@@ -307,11 +338,18 @@ impl App {
                                     page.label(),
                                 )
                             });
+                            if page == Skins {
+                                ui.painter().circle_filled(
+                                    pos2(r.right() - 15., r.center().y),
+                                    3.4,
+                                    accent(),
+                                );
+                            }
                             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.go(page)
                             }
                         }
-                        ui.add_space(12.);
+                        ui.add_space(if small { 4. } else { 9. });
                     });
             });
     }

@@ -19,42 +19,55 @@ use windows::Win32::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    UI::{
-        Accessibility::NotifyWinEvent, Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::*,
-    },
+    UI::{Accessibility::NotifyWinEvent, Controls::WM_MOUSELEAVE, WindowsAndMessaging::*},
 };
 
 static SERIAL: AtomicUsize = AtomicUsize::new(1);
 pub const ACTION: u32 = WM_APP + 0x4d5;
+const CHECK_PANE: u32 = WM_APP + 0x4d6;
 #[derive(Default)]
 struct Touch {
     pane: RefCell<Option<IFrameworkInputPane>>,
     check: Cell<Option<Instant>>,
+    posted: Cell<bool>,
     bounds: Cell<Caret>,
 }
 impl Touch {
-    fn area(&self) -> Caret {
-        let now = Instant::now();
-        if self.check.get().is_some_and(|t| t > now) {
-            return self.bounds.get();
+    // COM activation and Location may pump messages. Never call them inside
+    // a TSF edit session. Coalesce probes on the same owning STA and move the
+    // existing window only if the keyboard actually changed position.
+    fn area(&self, w: HWND) -> Caret {
+        if !self.posted.get() && self.check.get().is_none_or(|t| t <= Instant::now()) {
+            self.posted
+                .set(unsafe { PostMessageW(w, CHECK_PANE, 0, 0) != 0 });
         }
-        self.check.set(Some(now + Duration::from_millis(400)));
-        let old = self.pane.borrow().clone();
-        let pane = old.or_else(|| {
+        self.bounds.get()
+    }
+    fn refresh(&self, w: HWND, panel: &Panel) -> bool {
+        if !self.posted.get() || !panel.visible() {
+            self.posted.set(false);
+            return false;
+        }
+        let pane = self.pane.take().or_else(|| {
             unsafe { CoCreateInstance(&FrameworkInputPane, None, CLSCTX_INPROC_SERVER) }.ok()
         });
         let area = pane.as_ref().and_then(|p| unsafe { p.Location() }.ok());
+        if panel.handle.get() != w {
+            return false;
+        }
+        self.posted.set(false);
+        let now = Instant::now();
         if area.is_some() {
             self.pane.replace(pane);
+            self.check.set(Some(now + Duration::from_millis(400)));
         } else {
-            self.pane.take();
             self.check.set(Some(now + Duration::from_secs(4)))
         }
-        self.bounds.set(area.unwrap_or_default());
-        self.bounds.get()
+        let area = area.unwrap_or_default();
+        self.bounds.replace(area) != area
     }
     fn reset(&self) {
+        self.posted.set(false);
         self.check.set(None);
         self.bounds.take();
         self.pane.take();
@@ -70,6 +83,8 @@ pub struct Panel {
     fonts: RefCell<Option<Rc<Fonts>>>,
     frame: RefCell<Option<Rc<Frame>>>,
     hover: Cell<Option<Key>>,
+    tracking: Cell<bool>,
+    buffer: BackBuffer,
 }
 impl Panel {
     pub fn new(target: Weak<State>) -> Rc<Self> {
@@ -85,6 +100,7 @@ impl Panel {
         self.display(false);
         self.frame.take();
         self.hover.take();
+        self.tracking.set(false);
     }
     pub fn close(&self) {
         self.dismiss();
@@ -131,13 +147,18 @@ impl Panel {
             .borrow()
             .as_ref()
             .is_none_or(|f| f.dpi != dpi(owner.0));
-        if owner.0 != self.owner.get() || dpi_changed {
+        let anchor = rect(caret.left, caret.top, caret.right, caret.bottom);
+        let work = work_area(anchor);
+        let resized = self.frame.borrow().as_ref().is_none_or(|f| {
+            (work.left, work.top, work.right, work.bottom)
+                != (f.work.left, f.work.top, f.work.right, f.work.bottom)
+        });
+        if owner.0 != self.owner.get() || dpi_changed || resized {
             self.update(e, owner, caret);
             self.display(true);
             return;
         }
-        self.anchor
-            .set(rect(caret.left, caret.top, caret.right, caret.bottom));
+        self.anchor.set(anchor);
         self.place(false)
     }
     pub fn display(&self, show: bool) {
@@ -164,7 +185,7 @@ impl Panel {
         };
         let was = self.visible();
         let anchor = self.anchor.get();
-        let mut work = work_area(anchor);
+        let mut work = f.work;
         let mut x = anchor
             .left
             .clamp(work.left, work.left.max(work.right - f.width));
@@ -172,7 +193,6 @@ impl Panel {
         if !f.follow {
             x = work.left + ((work.right - work.left - f.width) / 2).max(0)
         }
-        let kb = self.touch.area();
         let w = self.handle.get();
         if w.is_null()
             || (!changed && !self.visible())
@@ -184,6 +204,7 @@ impl Panel {
         {
             return;
         }
+        let kb = self.touch.area(w);
         if kb.left < kb.right
             && kb.top < kb.bottom
             && kb.left < x + f.width
@@ -239,8 +260,19 @@ impl Surface for Panel {
         &self.handle
     }
     fn proc(&self, w: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
-        if msg == WM_NCDESTROY {
+        if matches!(msg, WM_NCDESTROY | WM_DISPLAYCHANGE) {
+            self.buffer.clear();
+            if msg == WM_NCDESTROY {
+                self.touch.reset();
+                self.tracking.set(false);
+            }
             return None;
+        }
+        if msg == CHECK_PANE {
+            if self.touch.refresh(w, self) && self.visible() {
+                self.place(false);
+            }
+            return Some(0);
         }
         let f = self.frame.borrow().clone()?;
         let (x, y) = xy(lp);
@@ -263,16 +295,18 @@ impl Surface for Panel {
                 }
                 WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as isize),
                 WM_ERASEBKGND => return Some(1),
-                WM_PRINTCLIENT => f.draw(wp as HDC, self.hover.get()),
-                WM_PAINT => paint(w, f.width, f.height, |dc| f.draw(dc, self.hover.get())),
+                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                    f.contrast.set(high_contrast());
+                    return None;
+                }
+                WM_PRINTCLIENT => print(wp as HDC, |dc| f.draw(dc, self.hover.get())),
+                WM_PAINT => self
+                    .buffer
+                    .paint(w, f.width, f.height, |dc| f.draw(dc, self.hover.get())),
                 WM_MOUSEMOVE => {
-                    let mut track = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: w,
-                        dwHoverTime: 0,
-                    };
-                    TrackMouseEvent(&mut track);
+                    if !self.tracking.get() {
+                        self.tracking.set(track_leave(w));
+                    }
                     let hit = f.hit(x, y);
                     if self.hover.replace(hit) != hit {
                         InvalidateRect(w, null(), 0);
@@ -282,8 +316,10 @@ impl Surface for Panel {
                     }
                 }
                 WM_MOUSELEAVE => {
-                    self.hover.take();
-                    InvalidateRect(w, null(), 0);
+                    self.tracking.set(false);
+                    if self.hover.take().is_some() {
+                        InvalidateRect(w, null(), 0);
+                    }
                 }
                 WM_RBUTTONUP => self.send(Command::Settings),
                 WM_LBUTTONUP => {

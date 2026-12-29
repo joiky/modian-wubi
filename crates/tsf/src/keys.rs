@@ -50,7 +50,7 @@ impl Keys {
 }
 impl State {
     fn key_for(&self, ctx: &ITfContext, vk: usize) -> Option<Command> {
-        if !self.usable() || system_chord() || !edit::accepts(ctx) {
+        if !self.can_input() || system_chord() || !edit::accepts(ctx) {
             return None;
         }
         let shift = held(SHIFT);
@@ -180,7 +180,7 @@ impl State {
         None
     }
     fn test_down(&self, ctx: &ITfContext, vk: usize, lp: isize) -> bool {
-        if !self.usable() {
+        if !self.can_input() {
             return false;
         }
         if self.has_context() && !self.same(ctx) {
@@ -211,7 +211,7 @@ impl State {
             return true;
         }
         if !matches!(vk, 17 | 162 | 163 | 18 | 91 | 92) {
-            self.engine.borrow_mut().break_sequence()
+            self.engine_mut().break_sequence()
         }
         keys.digit.set(matches!(vk,48..=57|96..=105));
         if vk == 20
@@ -265,7 +265,7 @@ impl State {
             Command::Input(_) => self.request(ctx, cmd).unwrap_or(false),
             _ => self.command(cmd).is_ok(),
         };
-        if taken {
+        if taken && self.can_input() {
             self.key_state.mark(vk, true);
         }
         taken
@@ -274,7 +274,7 @@ impl State {
 impl ITfKeyEventSink_Impl for Service_Impl {
     fn OnSetFocus(&self, fg: BOOL) -> Result<()> {
         guarded(|| {
-            self.state.focus(fg.as_bool());
+            self.state.key_focus(fg.as_bool());
             Ok(())
         })
     }
