@@ -108,6 +108,7 @@ pub fn verify() -> Result<()> {
     Ok(())
 }
 struct Legacy {
+    id: host::TipId,
     version: &'static str,
     file: &'static str,
     exe: &'static str,
@@ -116,6 +117,40 @@ struct Legacy {
 }
 const PREVIOUS: &[Legacy] = &[
     Legacy {
+        id: host::TipId::release(2, 0, 5),
+        version: "2.0.5",
+        file: "ModianWubi.2.0.5.dll",
+        exe: "1D38F79B2BF1AFE0918B9199EE9EB7C61A51411E4FD15AA1C27E29FA0F098A67",
+        hashes: [
+            "EDA689510308CD0114AC852E977BBECEC87AECF8F4357496EC83BA1A6E99C649",
+            "86009110FB4D7759B57D17D268E9FEB83AE749D94C65811033E176C5DF43F799",
+        ],
+        notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
+    },
+    Legacy {
+        id: host::CLASSIC,
+        version: "2.0.4",
+        file: "ModianWubi.2.0.4.dll",
+        exe: "57A007C7B04B0B8022376D922B40F1FAE6BFB3E3B8CEE7A842F992B389A5BDAE",
+        hashes: [
+            "550DF4F2B46D24E4ECD95A72112DD854F42189393D8D4B2424B182ED12775F16",
+            "9015187E6803CD30F19C37CF8EAF93C0EA5DBB0407166BEBFE7609A15CCE981D",
+        ],
+        notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
+    },
+    Legacy {
+        id: host::CLASSIC,
+        version: "2.0.3",
+        file: "ModianWubi.2.0.3.dll",
+        exe: "8F1E1AC4EB686088B2058F37062F450412C88E04430DDF009E556513B917EBFE",
+        hashes: [
+            "6436597EB14B9A80DED3D70CFCDB9F9DB5C5AE131B05C8B261DBEB5E3D0C48C7",
+            "BA2E7C95A97EC35BADEDE74D5065C2574592CC63D3DF5A63AD0DC363F0DAF5F9",
+        ],
+        notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
+    },
+    Legacy {
+        id: host::CLASSIC,
         version: "2.0.2",
         file: "ModianWubi.2.0.2.dll",
         exe: "61072B36CD49A382530132E1BB7D74CF9D2A714D7F5A484FF0C1848265C73E73",
@@ -126,6 +161,7 @@ const PREVIOUS: &[Legacy] = &[
         notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
     },
     Legacy {
+        id: host::CLASSIC,
         version: "2.0.1",
         file: "ModianWubi.2.0.1.dll",
         exe: "DBC180A355F928E465C727B0A028263847FB02C1E0F8CBE0E3EF50825606D67D",
@@ -136,6 +172,7 @@ const PREVIOUS: &[Legacy] = &[
         notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
     },
     Legacy {
+        id: host::CLASSIC,
         version: "2.0.0",
         file: "ModianWubi.2.0.0.dll",
         exe: "FFD1FABC898BDE5B8930E1BF512058A57E4D87E4B080435573213FF3B00363B6",
@@ -146,6 +183,7 @@ const PREVIOUS: &[Legacy] = &[
         notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
     },
     Legacy {
+        id: host::CLASSIC,
         version: "0.9.0",
         file: "ModianWubi.dll",
         exe: "C2E70B134072290165D983158A8DD5C8CA1A724D1E58D5F7D78FD2B49140F023",
@@ -156,6 +194,7 @@ const PREVIOUS: &[Legacy] = &[
         notice: "DFF4873979AEDBE3A4A33B7138C5E35AC6CF34EAA7D3B3331048BEF44E01EAB8",
     },
     Legacy {
+        id: host::CLASSIC,
         version: "1.0.0",
         file: "ModianWubi.1.0.0.dll",
         exe: "B76CCE631654A418D4638BBFF382409E1B96E0552A7A8C99F4A4F72647C7E824",
@@ -187,9 +226,19 @@ struct Layout {
 fn same(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
-fn server(index: usize, path: &Path) -> bool {
-    host::server(VIEWS[index]).is_some_and(|p| same(Path::new(&p), path))
+fn server(id: host::TipId, index: usize, path: &Path) -> bool {
+    id.server(VIEWS[index])
+        .is_some_and(|p| same(Path::new(&p), path))
         && store::regular(path).unwrap_or(false)
+}
+pub fn previous_ids() -> Vec<host::TipId> {
+    let mut ids = Vec::new();
+    for release in PREVIOUS {
+        if !ids.contains(&release.id) {
+            ids.push(release.id);
+        }
+    }
+    ids
 }
 fn known_version() -> Option<String> {
     host::registry(UNINSTALL, "DisplayVersion", VIEWS[0])
@@ -231,7 +280,10 @@ impl Layout {
     fn status(&self) -> Status {
         if host::installed_root().is_none() {
             return if known_version().is_some()
-                || VIEWS.into_iter().any(|v| host::server(v).is_some())
+                || VIEWS.into_iter().any(|v| host::CURRENT.server(v).is_some())
+                || previous_ids()
+                    .iter()
+                    .any(|id| VIEWS.iter().any(|v| id.server(*v).is_some()))
                 || [
                     &self.exe,
                     &self.link,
@@ -266,17 +318,22 @@ impl Layout {
         }
     }
     fn registered(&self) -> bool {
-        (0..2).all(|i| server(i, &self.dlls[i]))
+        (0..2).all(|i| server(host::CURRENT, i, &self.dlls[i]))
     }
     fn intact(&self, old: &Legacy) -> Result<()> {
         if self.status() != Status::Upgrade(old.version) {
             return Err("安装记录已经改变。".into());
         }
+        // A separate class avoids reuse of a cached factory in a running app.
+        // Refuse to overwrite another installation or an unexpected owner.
+        if old.id == host::CURRENT || VIEWS.iter().any(|v| host::CURRENT.server(*v).is_some()) {
+            return Err("新版输入服务已存在，请检查系统注册信息。".into());
+        }
         check(&self.exe, old.exe)?;
         check(&self.notice, old.notice)?;
         for i in 0..2 {
             let p = self.dirs[i].join(old.file);
-            if !server(i, &p) {
+            if !server(old.id, i, &p) {
                 return Err("旧版注册路径不匹配，已保留原安装。".into());
             }
             check(&p, old.hashes[i])?;
@@ -288,7 +345,14 @@ impl Layout {
             Some(o) => (self.dirs[index].join(o.file), o.hashes[index]),
             None => (self.dlls[index].clone(), [X64.digest, X86.digest][index]),
         };
+        let id = old.map_or(host::CURRENT, |v| v.id);
         check(&p, hash)?;
+        if id
+            .server(VIEWS[index])
+            .is_some_and(|registered| !same(Path::new(&registered), &p))
+        {
+            return Err("服务路径已更改，停止更新注册。".into());
+        }
         let system = platform::windows_dir()?.join(["System32", "SysWOW64"][index]);
         let mut cmd = Command::new(system.join("regsvr32.exe"));
         cmd.current_dir(&system)
@@ -298,7 +362,12 @@ impl Layout {
             cmd.arg("/u");
         }
         let result = cmd.arg(&p).status().map_err(ioerr)?;
-        if !result.success() || server(index, &p) == remove {
+        let valid = if remove {
+            id.server(VIEWS[index]).is_none()
+        } else {
+            server(id, index, &p)
+        };
+        if !result.success() || !valid {
             return Err(format!(
                 "{} 位文本服务{}失败，退出码 {}。",
                 [64, 32][index],
@@ -561,7 +630,10 @@ impl Layout {
                     )?;
                 }
                 for (i, path) in self.dlls.iter().enumerate() {
-                    if host::server(VIEWS[i]).is_some_and(|p| !same(Path::new(&p), path)) {
+                    if host::CURRENT
+                        .server(VIEWS[i])
+                        .is_some_and(|p| !same(Path::new(&p), path))
+                    {
                         return Err("现有注册指向了其他版本，请使用原版本卸载。".into());
                     }
                     if path.exists() {
@@ -592,6 +664,7 @@ impl Layout {
         let size = (exe.len() + bin[0].len() + bin[1].len() + notice.len()).div_ceil(1024) as u32;
         let mut made_dirs = Vec::new();
         let mut registering = false;
+        let mut retiring = false;
         let mut touched_record = false;
         let mut prior_size = None;
         let transaction = (|| -> Result<()> {
@@ -630,18 +703,30 @@ impl Layout {
             if self.status() != Status::Installed {
                 return Err("安装结果验证失败。".into());
             }
+            // Keep the old class usable until the new profile, both COM
+            // views, the shortcut and the uninstall record have succeeded.
+            if let Some(prior) = old {
+                retiring = true;
+                for i in [1, 0] {
+                    self.register(i, Some(prior), true)?;
+                }
+                if !self.registered() {
+                    return Err("旧版注销后新版注册验证失败。".into());
+                }
+            }
             Ok(())
         })();
         if let Err(e) = transaction {
             let rollback = (|| -> Result<()> {
                 if registering {
-                    if let Some(p) = old {
+                    if retiring && let Some(p) = old {
                         for i in [1, 0] {
                             self.register(i, Some(p), false)?;
                         }
-                    } else if new {
+                    }
+                    if new || old.is_some() {
                         for i in [1, 0] {
-                            if server(i, &self.dlls[i]) {
+                            if server(host::CURRENT, i, &self.dlls[i]) {
                                 self.register(i, None, true)?;
                             }
                         }
@@ -696,7 +781,7 @@ impl Layout {
         self.preflight()?;
         let mut removed = Vec::new();
         for i in [1, 0] {
-            if !server(i, &self.dlls[i]) {
+            if !server(host::CURRENT, i, &self.dlls[i]) {
                 continue;
             }
             if let Err(e) = self.register(i, None, true) {
@@ -707,7 +792,7 @@ impl Layout {
             }
             removed.push(i);
         }
-        if VIEWS.into_iter().any(|v| host::server(v).is_some()) {
+        if VIEWS.into_iter().any(|v| host::CURRENT.server(v).is_some()) {
             return Err("仍有系统注册存在，请修复安装后重试。".into());
         }
         if self.link.exists() && self.owns_shortcut() {
@@ -791,7 +876,7 @@ pub fn change(remove: bool) -> Result<bool> {
     let question = if remove {
         "卸载墨点五笔的系统组件？\n\n请先用 Win + 空格切换到其他输入法。个人设置和词库会保留。"
     } else if matches!(state, Status::Upgrade(_)) {
-        "升级墨点五笔？\n\n更新 32 位和 64 位文本服务，保留个人设置和词库。已打开的应用可能需要重新启动。"
+        "升级墨点五笔？\n\n更新 32 位和 64 位文本服务，保留个人设置和词库。升级后用 Win + 空格切到其他输入法，再切回墨点五笔。"
     } else if matches!(state, Status::Installed | Status::Incomplete) {
         "重新注册 32 位和 64 位文本服务？\n\n保留个人设置和词库。"
     } else {
@@ -820,6 +905,23 @@ pub fn change(remove: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_uses_a_new_class_and_only_known_predecessors() {
+        let prior = previous_ids();
+        assert!(prior.contains(&host::CLASSIC));
+        assert!(!prior.contains(&host::CURRENT));
+        assert_eq!(legacy("2.0.4").unwrap().id, host::CLASSIC);
+        let prior_versioned = host::TipId::release(2, 0, 5);
+        assert_eq!(legacy("2.0.5").unwrap().id, prior_versioned);
+        assert_eq!(prior.iter().filter(|&&id| id == prior_versioned).count(), 1);
+        assert_eq!(prior.iter().filter(|&&id| id == host::CLASSIC).count(), 1);
+        assert!(legacy(VERSION).is_none());
+        for (i, item) in PREVIOUS.iter().enumerate() {
+            assert_ne!(item.id.class, host::CURRENT.class);
+            assert_ne!(item.id.profile, host::CURRENT.profile);
+            assert!(PREVIOUS[..i].iter().all(|v| v.version != item.version));
+        }
+    }
     #[test]
     fn staging_preserves_existing_data_and_rolls_back() {
         let root = std::env::temp_dir().join(format!("modian-setup-test-{}", std::process::id()));

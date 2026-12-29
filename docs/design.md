@@ -4,7 +4,7 @@
 
 本项目的目标是让习惯极点五笔的用户在 Windows 11 上直接使用五笔、辅助拼音和反查。[极点五笔资料](https://zh.wikipedia.org/wiki/极点五笔)介绍了 86 / 98 编码、五笔拼音和自定义词组等功能。社区的[极点 86 极爽版方案](https://github.com/KyleBing/rime-wubi86-jidian/blob/master/wubi86_jidian.schema.yaml)提供了适合离线使用的 86 码表和四码、Z 键等操作参考。
 
-2.0.3 默认使用极点 86，可在设置里切换 [五笔 98 单义含词表](https://github.com/yanhuacuo/98wubi-tables)。导入来源、版本和转换说明保存在 [NOTICE](../data/NOTICE.txt)。86 和拼音数据来自 [KyleBing/rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian) 的两份文本文件。拼音词库还保留了 [Rime 简化字拼音](https://github.com/rime/rime-pinyin-simp) 与 Android 拼音数据的许可和作者说明。安装包内附原始许可证。没有打包原版软件、插件、图标或闭源二进制词库，也没有要求先安装 Rime。
+2.0.6 默认使用极点 86，可在设置里切换 [五笔 98 单义含词表](https://github.com/yanhuacuo/98wubi-tables)。导入来源、版本和转换说明保存在 [NOTICE](../data/NOTICE.txt)。86 和拼音数据来自 [KyleBing/rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian) 的两份文本文件。拼音词库还保留了 [Rime 简化字拼音](https://github.com/rime/rime-pinyin-simp) 与 Android 拼音数据的许可和作者说明。安装包内附原始许可证。没有打包原版软件、插件、图标或闭源二进制词库，也没有要求先安装 Rime。
 
 - 构建工具检查原始文件的 SHA-256 后提取制表符字段。86 表编译为 89,256 条唯一编码与文本对，98 表为 112,584 条，拼音表为 100,695 条。86 表有一条超出四键范围的 `ttfhh` 被跳过。详情见 [data/NOTICE.txt](../data/NOTICE.txt)。
 - 同码按上游权重降序，同权重保留原有顺序。手工指定的词条优先。短码补全排在精确命中之后。四键唯一五笔精确命中可自动提交，重码待选。纯五笔可不显示拼音候选，临时反查仍然可用。
@@ -29,6 +29,12 @@
 | 全半角 | 键盘宽度和标点各自切换。与 Windows 的 GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION 中 FULLSHAPE 标志双向同步 |
 
 接入细节参照微软对[编辑会话](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession)和[组合输入](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextcomposition-startcomposition)的说明。测试中观察到，当前 Windows 在宿主拒绝组合时会返回空组合，并保留传入接收器的引用。项目采用模块生命周期的转发接收器，只为实际接受的组合在当前 STA 绑定回调。测试会验证结束后 DLL 能卸载。
+
+## 数字后的半角标点
+
+[按键预询问](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfkeyeventsink-ontestkeydown)只判断是否接收标点。重复询问同一个标点不会消耗数字状态。核心按当前组合和 `decimalMarks` 筛选标点，试打页和 Windows 服务共用这条规则。
+
+在已有的编辑锁内，Windows 服务先检查输入范围。只为符合规则的标点复制选区范围，折叠至起点后[向左扩展一个字符](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-shiftstart)。向 [GetText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-gettext) 提供一个 UTF-16 码元的缓冲区，判断它是否是半角或全角数字，不移动真实选区。文档开头和已知的非数字保留常规标点。宿主拒绝提供前文时，退回本次焦点下的数字标记。标记不包含字符，失焦时清除。
 
 ## 延迟编辑与恢复
 
@@ -55,9 +61,13 @@
 
 ## 安装边界
 
-注册只写本项目的 COM 类、卸载记录和程序文件。语言配置与能力类别通过 [RegisterProfile](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofilemgr-registerprofile) 和 ITfCategoryMgr 建立，用户启用调用 [InstallLayoutOrTip](https://learn.microsoft.com/en-us/windows/win32/tsf/installlayoutortip)，不请求设置默认项。卸载仅按当前产品的固定路径移除文件。Windows 安全桌面、设备安全策略、企业应用白名单与签名要求不能由本软件解除或替代。
+机器级安装写入本项目的 COM 类、卸载记录、开始菜单快捷方式和程序文件。语言配置与能力类别通过 [RegisterProfile](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofilemgr-registerprofile) 和 ITfCategoryMgr 建立，用户启用调用 [InstallLayoutOrTip](https://learn.microsoft.com/en-us/windows/win32/tsf/installlayoutortip)，不请求设置默认项。卸载仅按当前产品的固定路径移除文件。Windows 安全桌面、设备安全策略、企业应用白名单与签名要求不能由本软件解除或替代。
 
-- 服务 CLSID 为 `{64DFD239-590A-4D6E-9E1C-ED86114C3461}`。
-- 简体中文语言标识为 `0x0804`，配置标识为 `{DBA7C5B4-B775-4B9D-8284-99A33BE7251E}`。
-- 从已知构建升级前校验 0.9.0、1.0.0、2.0.0、2.0.1 或 2.0.2 的文件和注册路径，使用带版本号的 DLL，失败时尝试回滚。自行重新编译的同版本安装包可能具有不同校验值。遇到文件不匹配时，应使用原安装的卸载入口，保留个人数据并重新安装。已加载老版本的应用可能要重开。升级和卸载不清理当前用户的个人词库。
+### 已打开的应用如何切到新版
+
+已经打开的应用可能保留旧 DLL 和 COM 类工厂。在旧版上仅更换 DLL 路径并沿用原 CLSID，切回墨点后仍可能调用旧实现。自 2.0.5 起，服务 CLSID 和简体中文（`0x0804`）配置标识一起更新。[标识生成代码](../crates/windows/src/identity.rs)将主、次、修订版本各用 16 位写入末 6 字节，同一版本的 x64 与 x86 使用同一对标识。
+
+- 2.0.6 使用 `{64DFD239-590A-4D6E-9E1C-000200000006}` 和 `{DBA7C5B4-B775-4B9D-8284-000200000006}`。切换系统输入法再切回墨点，应用即可请求新的 COM 类。安装器不结束应用进程，也不强制卸载旧 DLL。
+- 升级前，按[已知版本清单](../crates/studio/src/setup.rs)核对 0.9.0、1.0.0 和 2.0.0 至 2.0.5 的程序文件、摘要及注册路径。先注册新版双架构组件并写入安装记录，再注销对应旧版。中途失败时尝试回滚。自行编译的同版本包可能与清单的摘要不同，遇到不匹配时请使用原安装的卸载入口，保留个人数据后重新安装。
+- 当前用户启用新版后，程序只处理已知的旧墨点标识。若旧版已注销、两个注册视图均有新版服务，且同一简体中文语言偏好下同时有新旧墨点的有效序号，才移除残留的旧墨点值。不重建语言列表、不指定默认输入法，保留其他输入法、个人设置及词库。
 - 设置程序使用 eframe / egui 和 Windows 的中文字体。可直接在未安装时试打。只有安装、修复和卸载系统组件需要提权，普通试打、查码和个人词库使用当前用户权限。

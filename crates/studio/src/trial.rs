@@ -6,7 +6,6 @@ pub struct Trial {
     engine: Engine,
     text: String,
     chinese: bool,
-    prev_digit: bool,
     shift: bool,
     held: bool,
 }
@@ -18,7 +17,6 @@ impl Trial {
             engine,
             text: String::new(),
             chinese: !data.options.start_english,
-            prev_digit: false,
             shift: false,
             held: false,
         }
@@ -56,10 +54,10 @@ impl Trial {
         let key = Input::from(ch);
         let blank = !self.engine.composing();
         let o = self.engine.options();
-        let dot = self.prev_digit && blank && o.decimal_marks.contains(ch);
-        self.prev_digit = ch.is_ascii_digit() && blank;
-        if dot {
-            self.text.push(ch);
+        if let Some(mark) = self.engine.decimal_mark(key)
+            && self.text.ends_with(modian_core::is_input_digit)
+        {
+            self.text.push(mark);
             self.engine.break_sequence();
             return;
         }
@@ -89,7 +87,6 @@ impl Trial {
             self.engine.cancel();
         }
         self.chinese = !self.chinese;
-        self.prev_digit = false;
     }
     fn examples(&self) -> Vec<(String, String, &'static str)> {
         let o = self.engine.options();
@@ -120,6 +117,13 @@ impl Trial {
                     self.engine.table().encode("中国"),
                     "中国".into(),
                     "输入四码，观察候选顺序",
+                ));
+            }
+            if o.pinyin_key != 0 {
+                rows.push((
+                    format!("{}ni", o.pinyin_key as u8 as char),
+                    "你".into(),
+                    "临时拼音，选字后返回原输入方案",
                 ));
             }
             rows.push(("zni".into(), "你".into(), "拼音反查五笔编码"));
@@ -201,7 +205,6 @@ impl Trial {
             next.traditional = !next.traditional
         }
         self.engine.configure(next);
-        self.prev_digit = false;
         true
     }
     fn handle(&mut self, ctx: &Context) {
@@ -452,7 +455,6 @@ impl App {
                     {
                         t.engine.cancel();
                         t.chinese = true;
-                        t.prev_digit = false;
                         for c in code.chars() {
                             t.input(c)
                         }
@@ -489,14 +491,16 @@ mod tests {
         data.options.temp_key = b':' as usize;
         data.options.marks.insert('/', "/".to_string());
         let mut t = Trial::new(&data);
-        assert_eq!(t.examples()[3].0, ":abc/xyz");
-        assert_eq!(t.examples()[4].1, "/");
+        assert_eq!(t.examples()[2].0, "`ni");
+        assert_eq!(t.examples()[3].0, "zni");
+        assert_eq!(t.examples()[4].0, ":abc/xyz");
+        assert_eq!(t.examples().last().unwrap().1, "/");
         assert!(t.shortcut(32, Modifiers::SHIFT));
         t.input('8');
         t.input('/');
         assert_eq!(t.text, "８/");
         assert!(t.shortcut(190, Modifiers::CTRL));
-        assert_eq!(t.examples()[4].1, "／");
+        assert_eq!(t.examples().last().unwrap().1, "／");
         data.options.mode = 2;
         data.options.temp_key = 0;
         data.options.key_width = 0;
@@ -504,6 +508,45 @@ mod tests {
         assert!(!t.shortcut(32, Modifiers::SHIFT));
         assert_eq!(t.examples().len(), 4);
         assert_eq!(t.examples()[0].0, "ni");
+    }
+    #[test]
+    fn temporary_pinyin_example_uses_the_configured_key() {
+        let mut data = Data::default();
+        data.options.mode = 1;
+        data.options.pinyin_key = b'/' as usize;
+        let mut t = Trial::new(&data);
+        assert_eq!(t.examples()[2].0, "/ni");
+        t.input('/');
+        assert_eq!(t.engine.description(), "临时拼音");
+        for c in "ni khlg ".chars() {
+            t.input(c);
+        }
+        assert_eq!(t.text, "你中国");
+        data.options.pinyin_key = 0;
+        assert_eq!(Trial::new(&data).examples()[2].0, "zni");
+    }
+    #[test]
+    fn numeric_marks_follow_the_text_left_of_the_caret() {
+        for (marks, wide, input, expected) in [
+            (".,", false, "3.8.8", "3.8.8"),
+            (".,", false, "12,345.67", "12,345.67"),
+            (".,", false, "3..8/9", "3.。8、9"),
+            (".,", false, "3\u{8}.", "。"),
+            (".,", false, "3.\u{8}.8", "3.8"),
+            (".,", false, "wqvb2.", "您好。"),
+            (".,", true, "3.8.8", "３.８.８"),
+            ("", false, "3.8,8", "3。8，8"),
+            ("/", false, "3/8.8", "3/8。8"),
+        ] {
+            let mut data = Data::default();
+            data.options.decimal_marks = marks.into();
+            data.options.full_width = wide;
+            let mut t = Trial::new(&data);
+            for c in input.chars() {
+                t.input(c);
+            }
+            assert_eq!(t.text, expected, "input={input:?}, marks={marks:?}");
+        }
     }
     #[test]
     fn preview_is_local() {

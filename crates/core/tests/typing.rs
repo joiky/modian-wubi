@@ -51,6 +51,32 @@ fn setup(text: &str) -> Engine {
     )
 }
 #[test]
+fn digit_punctuation_is_configurable_and_only_applies_outside_compositions() {
+    let mut e = setup("@decimalMarks=.,/;");
+    for c in ['.', ',', '/', ';'] {
+        assert_eq!(e.decimal_mark(Key::Char(c)), Some(c));
+        assert_eq!(e.decimal_mark(Key::Wide(c)), Some(c));
+    }
+    assert_eq!(e.decimal_mark(Key::OnceChinese), Some(';'));
+    for c in [' ', '!', '。', '2'] {
+        assert_eq!(e.decimal_mark(Key::Char(c)), None);
+    }
+    for c in ['0', '9', '０', '９'] {
+        assert!(is_input_digit(c));
+    }
+    for c in ['/', ':', '／', '：', '一'] {
+        assert!(!is_input_digit(c));
+    }
+    for code in ["wqvb", ";12", ";abc"] {
+        run(&mut e, code);
+        assert_eq!(e.decimal_mark(Key::Char('.')), None);
+        e.cancel();
+    }
+    let disabled = setup("@decimalMarks=");
+    assert_eq!(disabled.decimal_mark(Key::Char('.')), None);
+    assert!(Options::parse("@decimalMarks=。", true).is_err());
+}
+#[test]
 fn common_input() {
     for (code, expected) in [
         ("wqvb ", "你好"),
@@ -118,6 +144,26 @@ fn common_input() {
     e.feed(Key::Symbols);
     e.feed(Key::Symbols);
     assert_eq!(run(&mut e, "1"), "±");
+}
+#[test]
+fn temporary_pinyin_prompt_and_return_to_wubi() {
+    for (config, guide) in [("@mode=1", "`"), ("@mode=0\n@pinyinKey=58", ":")] {
+        let mut e = setup(config);
+        assert_eq!(run(&mut e, guide), "");
+        assert!(e.awaiting_pinyin());
+        assert_eq!(e.description(), "临时拼音");
+        assert_eq!(run(&mut e, "ni"), "");
+        assert!(!e.awaiting_pinyin());
+        assert_eq!((&*e.list()[0].text, &*e.list()[0].hint), ("你", "wqiy"));
+        assert_eq!(run(&mut e, " khlg "), "你中国");
+        run(&mut e, guide);
+        e.feed(Key::Escape);
+        assert!(!e.composing() && !e.awaiting_pinyin());
+    }
+    let mut e = setup("@mode=1\n@pinyinKey=0");
+    run(&mut e, "`");
+    assert!(!e.awaiting_pinyin());
+    assert_eq!(run(&mut e, "zni "), "你");
 }
 #[test]
 fn schemes_and_width() {

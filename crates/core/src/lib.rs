@@ -10,7 +10,7 @@ mod profile;
 mod special;
 
 pub use dictionary::Table;
-pub use input::{standard_mark, wide_char};
+pub use input::{is_input_digit, standard_mark, wide_char};
 pub use learning::Learning;
 pub use numbers::{Clock, format_number};
 pub use profile::*;
@@ -297,6 +297,12 @@ impl Engine {
         }
         &self.code
     }
+    /// A lone guide key starts input and is not an invalid spelling.
+    pub fn awaiting_pinyin(&self) -> bool {
+        self.stage == Stage::Normal
+            && self.code.len() == 1
+            && self.code.as_bytes()[0] as usize == self.options.pinyin_key
+    }
     pub fn description(&self) -> &'static str {
         match self.stage {
             Stage::English => "临时英文",
@@ -309,6 +315,7 @@ impl Engine {
             Stage::Delete => "按序号隐藏",
             Stage::Prediction => "联想",
             Stage::Rare => "全部字词",
+            Stage::Normal if self.awaiting_pinyin() => "临时拼音",
             Stage::Normal if self.once => "临时中文",
             Stage::Normal
                 if self.code == "z" && self.options.mode != 2 && self.candidates.is_empty() =>

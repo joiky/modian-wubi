@@ -21,13 +21,12 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL},
     },
 };
+mod identity;
 pub mod store;
+pub use identity::{CLASSIC, CURRENT, TipId};
 pub const NAME: &str = "墨点五笔";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CLSID_PATH: &str = r"SOFTWARE\Classes\CLSID\{64DFD239-590A-4D6E-9E1C-ED86114C3461}";
 pub const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ModianWubi";
-pub const TIP: &str =
-    "0x0804:{64DFD239-590A-4D6E-9E1C-ED86114C3461}{DBA7C5B4-B775-4B9D-8284-99A33BE7251E}";
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
@@ -84,9 +83,6 @@ pub fn registry(path: &str, name: &str, view: u32) -> Option<String> {
         )
     };
     (rc == ERROR_SUCCESS).then(|| wstr(&v))
-}
-pub fn server(view: u32) -> Option<String> {
-    registry(&format!(r"{CLSID_PATH}\InprocServer32"), "", view)
 }
 pub fn installed_root() -> Option<PathBuf> {
     let p = PathBuf::from(registry(
@@ -158,7 +154,7 @@ impl Page {
 /// Sandboxed app-container hosts keep the immutable built-in defaults.
 pub fn service_root(module: HMODULE) -> Option<PathBuf> {
     let path = module_path(module).ok()?;
-    if !path.to_str()?.eq_ignore_ascii_case(&server(0)?) {
+    if !path.to_str()?.eq_ignore_ascii_case(&CURRENT.server(0)?) {
         return None;
     }
     unsafe {

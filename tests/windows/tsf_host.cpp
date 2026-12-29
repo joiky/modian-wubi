@@ -38,6 +38,7 @@ class LocalKeys final : public ITfThreadMgr, public ITfKeystrokeMgr, public ITfS
     ComPtr<ITfThreadMgr> real_;
     LONG refs_=1;
 public:
+    GUID service=md::ServiceId;
     ComPtr<ITfKeyEventSink> sink;
     ComPtr<ITfFunctionProvider> functions;
     STDMETHODIMP AdviseSingleSink(TfClientId,REFIID iid,IUnknown* ptr) override {
@@ -72,7 +73,7 @@ public:
     STDMETHODIMP AssociateFocus(HWND w,ITfDocumentMgr* d,ITfDocumentMgr** prev) override {return real_->AssociateFocus(w,d,prev);}
     STDMETHODIMP IsThreadFocus(BOOL* focus) override {return real_->IsThreadFocus(focus);}
     STDMETHODIMP GetFunctionProvider(REFCLSID id,ITfFunctionProvider** out) override {
-        if (id==md::ServiceId) return functions?functions.CopyTo(out):TF_E_NOPROVIDER;
+        if (id==service) return functions?functions.CopyTo(out):TF_E_NOPROVIDER;
         return real_->GetFunctionProvider(id,out);
     }
     STDMETHODIMP EnumFunctionProviders(IEnumTfFunctionProviders** out) override {return real_->EnumFunctionProviders(out);}
@@ -82,7 +83,7 @@ public:
         sink=keys;return S_OK;
     }
     STDMETHODIMP UnadviseKeyEventSink(TfClientId) override {sink.Reset();return S_OK;}
-    STDMETHODIMP GetForeground(CLSID* id) override {*id=md::ServiceId;return S_OK;}
+    STDMETHODIMP GetForeground(CLSID* id) override {*id=service;return S_OK;}
     STDMETHODIMP TestKeyDown(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
     STDMETHODIMP TestKeyUp(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
     STDMETHODIMP KeyDown(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
@@ -125,15 +126,44 @@ void save(HWND hwnd,const std::filesystem::path& destination) {
 }
 using CreateClass=HRESULT(WINAPI*)(REFCLSID,REFIID,void**);
 using CanUnload=HRESULT(WINAPI*)();
-void test(HMODULE dll,CanUnload unload,bool stress) {
-    auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
-    CHECK(create);
-    CHECK(GetProcAddress(dll,"DllRegisterServer") && GetProcAddress(dll,"DllUnregisterServer"));
+void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
+    const bool upgrade=dll==nullptr;
+    const auto first=upgrade?md::PreviousService:md::ServiceId;
     ComPtr<IClassFactory> factory;
-    OK(create(md::ServiceId,IID_PPV_ARGS(&factory)));
-    CHECK(unload()==S_FALSE);
+    if (upgrade) {
+        OK(CoGetClassObject(first,CLSCTX_INPROC_SERVER,nullptr,IID_PPV_ARGS(&factory)));
+        CHECK(GetModuleHandleW(L"ModianWubi.2.0.5.dll")!=nullptr);
+    } else {
+        auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
+        CHECK(create);
+        CHECK(GetProcAddress(dll,"DllRegisterServer") && GetProcAddress(dll,"DllUnregisterServer"));
+        OK(create(first,IID_PPV_ARGS(&factory)));
+        CHECK(unload()==S_FALSE);
+    }
     ComPtr<ITfTextInputProcessorEx> tip;
     OK(factory->CreateInstance(nullptr,IID_PPV_ARGS(&tip)));
+    if (upgrade) {
+        // Hold the old factory and instance across an external upgrade.
+        // Wait before creating the private TSF manager so that it never
+        // has to process a registration change on the UAC desktop.
+        auto registered=[](REFCLSID id) {
+            WCHAR guid[40]{};
+            CHECK(StringFromGUID2(id,guid,40)>0);
+            auto path=std::wstring(L"SOFTWARE\\Classes\\CLSID\\")+guid+L"\\InprocServer32";
+            DWORD size=0;
+            auto rc=RegGetValueW(HKEY_LOCAL_MACHINE,path.c_str(),nullptr,RRF_RT_REG_SZ,nullptr,nullptr,&size);
+            CHECK(rc==ERROR_SUCCESS || rc==ERROR_FILE_NOT_FOUND || rc==ERROR_PATH_NOT_FOUND);
+            return rc==ERROR_SUCCESS && size>2;
+        };
+        CHECK(!registered(md::ServiceId));
+        std::cout<<"READY retained 2.0.5, PID "<<GetCurrentProcessId()<<"\n";
+        const auto until=GetTickCount64()+300000;
+        while (registered(first) || !registered(md::ServiceId)) {
+            if (GetTickCount64()>=until) throw std::runtime_error("upgrade wait expired");
+            Sleep(250);
+        }
+        Sleep(2500);
+    }
     ComPtr<ITfTextInputProcessor> base;
     OK(tip.As(&base));
     ComPtr<ITfKeyEventSink> key;
@@ -155,7 +185,7 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     OK(thread->ActivateEx(&appId,TF_TMAE_NOACTIVATETIP|TF_TMAE_NOACTIVATEKEYBOARDLAYOUT));
     ComPtr<ITfClientId> clients;
     OK(thread.As(&clients));
-    OK(clients->GetClientId(md::ServiceId,&tipId));
+    OK(clients->GetClientId(first,&tipId));
     ComPtr<ITfDocumentMgr> document;
     OK(thread->CreateDocumentMgr(&document));
     ComPtr<Host> host;
@@ -172,11 +202,12 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     OK(events->AdviseSink(__uuidof(ITfUIElementSink),static_cast<ITfUIElementSink*>(host.Get()),&cookie));
     ComPtr<LocalKeys> local;
     local.Attach(new LocalKeys(thread.Get()));
+    local->service=first;
     OK(tip->ActivateEx(local.Get(),tipId,TF_TMF_UIELEMENTENABLEDONLY));
     CHECK(local->sink.Get()==key.Get());
     {
         ComPtr<ITfFunctionProvider> settingsProvider;
-        OK(local->GetFunctionProvider(md::ServiceId,&settingsProvider));
+        OK(local->GetFunctionProvider(first,&settingsProvider));
         CHECK(settingsProvider);
         ComPtr<IUnknown> configure;
         OK(settingsProvider->GetFunction(GUID_NULL,__uuidof(ITfFnConfigure),&configure));
@@ -194,6 +225,86 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
         BYTE state[256]{};
         if (!SetKeyboardState(state)) throw std::runtime_error("SetKeyboardState failed");
     };
+    // Top-row digits normally go straight to the application. Emulate its
+    // insertion as well as TSF consuming keys, including a repeated query of
+    // the same physical key. No events are sent to the interactive desktop.
+    auto numeric=[&](std::string_view sequence,int probes,bool keypad=false) {
+        host->setDocument(L"",0,0);
+        for (char ch:sequence) {
+            plainKeys();
+            UINT vk=ch=='.' ? (keypad?VK_DECIMAL:VK_OEM_PERIOD) :
+                    ch==',' ? VK_OEM_COMMA : ch=='/' ? VK_OEM_2 :
+                    keypad ? VK_NUMPAD0+(ch-'0') : UINT(ch);
+            LPARAM scan=1|(MapVirtualKeyW(vk,MAPVK_VK_TO_VSC)<<16);
+            BOOL taken=TRUE;
+            const auto reads=host->textReads;
+            for (int i=0;i<probes;++i) {
+                BOOL prior=taken;
+                OK(key->OnTestKeyDown(ctx.Get(),vk,scan,&taken));
+                CHECK(!i || taken==prior);
+                CHECK(host->textReads==reads);
+            }
+            if (taken) OK(key->OnKeyDown(ctx.Get(),vk,scan,&taken));
+            if (!taken) {
+                auto pos=LONG(host->doc.size()+1);
+                host->setDocument(host->doc+wchar_t(ch),pos,pos);
+            }
+            BOOL up=FALSE;
+            OK(key->OnTestKeyUp(ctx.Get(),vk,scan|0xc0000000,&up));
+            if (up) OK(key->OnKeyUp(ctx.Get(),vk,scan|0xc0000000,&up));
+            host->drain();
+        }
+        return host->doc;
+    };
+    auto checkNumbers=[&]() {
+        for (int queries : {0,1,2,3}) CHECK(numeric("3.8.8",queries)==L"3.8.8");
+        CHECK(numeric("12,345.67",2)==L"12,345.67");
+        CHECK(numeric("3..8",2)==L"3.。8");
+        std::cout<<"PASS top row 3.8.8 (0-3 queries), 12,345.67 and mixed punctuation\n";
+    };
+    auto finish=[&]() {
+        OK(events->UnadviseSink(cookie));
+        OK(thread->SetFocus(nullptr));
+        OK(document->Pop(TF_POPF_ALL));
+        ctx.Reset();
+        document.Reset();
+        if (upgrade || stress) {
+            // Pump outstanding callbacks before shutting down the STA.
+            for (int i=0;i<5;++i) {
+                MsgWaitForMultipleObjectsEx(0,nullptr,20,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                host->drain();
+            }
+        }
+        OK(thread->Deactivate());
+    };
+    // Run only the fixed numeric samples in a fresh process against the
+    // installed DLL. No candidate selection, learning or desktop input.
+    if (numbersOnly) {
+        checkNumbers();
+        if (upgrade) {
+            // Both activations use the same TSF document and the old
+            // instance stays mapped while COM resolves the new release.
+            OK(key->OnSetFocus(FALSE));
+            OK(tip->Deactivate());
+            CHECK(!local->sink && !local->functions);
+            auto previous=std::move(tip);
+            local->service=md::ServiceId;
+            OK(clients->GetClientId(md::ServiceId,&tipId));
+            OK(CoCreateInstance(md::ServiceId,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&tip)));
+            CHECK(GetModuleHandleW(md::library().c_str()));
+            CHECK(GetModuleHandleW(L"ModianWubi.2.0.5.dll"));
+            OK(tip.As(&key));
+            OK(tip->ActivateEx(local.Get(),tipId,TF_TMF_UIELEMENTENABLEDONLY));
+            CHECK(local->sink.Get()==key.Get());
+            OK(key->OnSetFocus(TRUE));
+            checkNumbers();
+            CHECK(previous.Get()!=tip.Get());
+            std::cout<<"PASS new COM class in the same document, PID "<<GetCurrentProcessId()<<"\n";
+        }
+        OK(tip->Deactivate());
+        finish();
+        return;
+    }
     auto simulate=[&](UINT vk,bool expected=true,bool wait=true,bool chord=false) {
         if (!chord) plainKeys();
         BOOL eaten=FALSE;
@@ -280,6 +391,13 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     host->drain();
     OK(key->OnSetFocus(TRUE));
     CHECK(host->doc==L"您好中国五笔输入法你好");
+    host->setDocument(L"",0,0);
+    simulate(VK_OEM_3);
+    type("NI KHLG ");
+    CHECK(host->doc==L"你中国");
+    simulate(VK_OEM_3);simulate(VK_ESCAPE);type("WQVB ");
+    CHECK(host->doc==L"你中国你好");
+    std::cout<<"PASS temporary Pinyin with backtick, selection, cancel and Wubi return\n";
     host->setDocument(L"abc",1,2);
     type("WQVB");
     CHECK(host->doc==L"abc");
@@ -355,18 +473,18 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
         CHECK(!width());
         OK(mode->OnMenuSelect(md::SwitchWidth));
         CHECK(width());
-        type("1");simulate(VK_OEM_PERIOD,false);
-        CHECK(host->doc.ends_with(L"１"));
-        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"１、"));
+        type("1");simulate(VK_OEM_PERIOD);
+        CHECK(host->doc.ends_with(L"１."));
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"１.、"));
         OK(mode->OnMenuSelect(md::SwitchPunctuation));simulate(VK_OEM_2);
-        CHECK(host->doc.ends_with(L"１、／"));
+        CHECK(host->doc.ends_with(L"１.、／"));
         OK(mode->OnClick(TF_LBI_CLK_LEFT,{},nullptr));
-        type("X2 ");CHECK(host->doc.ends_with(L"ｘ２　"));
+        type("X2");simulate(VK_OEM_PERIOD);type(" ");CHECK(host->doc.ends_with(L"ｘ２.　"));
         OK(mode->OnMenuSelect(md::SwitchWidth));
         simulate('X',false);simulate(VK_OEM_2,false);
         OK(mode->OnClick(TF_LBI_CLK_LEFT,{},nullptr));
         OK(mode->OnMenuSelect(md::SwitchPunctuation));
-        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"ｘ２　、"));
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"ｘ２.　、"));
         type("WQVB");shiftTap();
         CHECK(host->doc.ends_with(L"、wqvb"));
         simulate('X',false);
@@ -421,6 +539,50 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
         type("WQVB ");CHECK(host->doc.ends_with(L"Abc/def你好"));
         std::cout<<"PASS Shift+Space, Ctrl+period, one-shot English and settings hotkey routing\n";
     }
+    checkNumbers();
+    CHECK(numeric("3/8",2)==L"3、8");
+    CHECK(numeric("3.8.8",2,true)==L"3.8.8");
+    // No digit event reached the TIP. Resolve text that was already in
+    // the editor, including selection replacement and a moved caret.
+    simulate(VK_LEFT,false);
+    host->setDocument(L"v3-old",2,3);
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"v3.old" && host->a==3 && host->b==3);
+    host->setDocument(std::wstring(10000,L'9'),4500,4500);
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc[4500]=='.' && host->doc.size()==10001);
+    host->setDocument(L"A9",1,1);
+    simulate('9',false); // stale hint, actual character at the caret is 'A'
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"A。9");
+    host->setDocument(L"9",0,0);
+    simulate('9',false);
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"。9");
+    host->setDocument(L"",0,0);
+    type("WQVB2");
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"您好。");
+    // A store can permit insertion but refuse surrounding text. A hint
+    // survives repeated probes in the same field only, never loss of focus.
+    OK(key->OnSetFocus(FALSE));
+    OK(key->OnSetFocus(TRUE));
+    host->rejectTextRead=true;
+    const auto beforeFallback=host->textReads;
+    CHECK(numeric("3.8.8",2)==L"3.8.8");
+    CHECK(host->textReads>beforeFallback);
+    OK(key->OnSetFocus(FALSE));
+    OK(key->OnSetFocus(TRUE));
+    host->setDocument(L"A",1,1);
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"A。");
+    host->rejectTextRead=false;
+    const auto beforePassword=host->textReads;
+    SetWindowLongPtrW(host->window,GWL_STYLE,normal|ES_PASSWORD);
+    simulate('3',false);simulate(VK_OEM_PERIOD,false);
+    SetWindowLongPtrW(host->window,GWL_STYLE,normal);
+    CHECK(host->textReads==beforePassword);
+    std::cout<<"PASS numeric punctuation, repeated queries, selection, focus and fallback\n";
     // An editor may queue the write lock indefinitely. Escape must dismiss
     // the list immediately and invalidate a space already waiting to commit.
     host->setDocument(L"",0,0);
@@ -462,12 +624,15 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     std::cout<<"PASS pending Escape, cancellation, ordered burst and focus recovery\n";
     // While the leading letter or temporary mode is waiting for a grant,
     // following digits and symbols must never overtake or cancel the burst.
-    host->setDocument(L"",0,0);
     auto batch=[&](std::initializer_list<UINT> keys){
         host->defer=true;
         for (auto k:keys) simulate(k,true,false);
         host->drain();
     };
+    host->setDocument(L"3",1,1);
+    batch({VK_OEM_PERIOD,'8',VK_OEM_PERIOD,'8'});
+    CHECK(host->doc==L"3.8.8");
+    host->setDocument(L"",0,0);
     batch({VK_OEM_1,'A','B','0',VK_OEM_2,'X',VK_RETURN});
     CHECK(host->doc==L"ab0/x");
     batch({'W','Q','V','B',' ',' ','1','0',VK_OEM_PERIOD,'0','5',VK_OEM_2});
@@ -743,6 +908,7 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     auto started=GetTickCount64();
     const int cycles=stress ? 3000 : 100;
     for (int iteration=0;iteration<cycles;iteration++) {
+        if (stress && iteration%500==0) std::cout<<"popup cycles completed "<<iteration<<"\n";
         host->setDocument(L"",0,0);
         OK(key->OnSetFocus(TRUE));
         type("WQ");
@@ -778,26 +944,29 @@ void test(HMODULE dll,CanUnload unload,bool stress) {
     OK(tip->ActivateEx(thread.Get(),tipId,TF_TMF_SECUREMODE));
     simulate('C',false);
     OK(tip->Deactivate());
-    OK(events->UnadviseSink(cookie));
-    OK(thread->SetFocus(nullptr));
-    OK(document->Pop(TF_POPF_ALL));
-    ctx.Reset();
-    document.Reset();
-    OK(thread->Deactivate());
+    finish();
     std::cout<<"TSF cycles: "<<host->began<<" compositions, "<<host->shown<<" UI lists\n";
 }
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
     const bool stress=argc==3 && std::wstring_view(argv[2])==L"--stress";
-    if (argc!=2 && !stress) return 2;
+    const bool numbersOnly=argc==3 && std::wstring_view(argv[2])==L"--numbers";
+    if (argc!=2 && !stress && !numbersOnly) return 2;
+    std::cout<<std::unitbuf;
     TestDesktop desktop;
     OK(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
+    if (argc==2 && std::wstring_view(argv[1])==L"--upgrade") {
+        test(nullptr,nullptr,false,true);
+        CoUninitialize();
+        std::cout<<"PASS "<<checks<<" in-process upgrade checks\n";
+        return 0;
+    }
     auto dll=LoadLibraryExW(argv[1],nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     CHECK(dll);
     auto unload=reinterpret_cast<CanUnload>(reinterpret_cast<void*>(GetProcAddress(dll,"DllCanUnloadNow")));
     CHECK(unload && unload()==S_OK);
-    test(dll,unload,stress);
+    test(dll,unload,stress,numbersOnly);
     CoUninitialize();
     // A UI Automation listener can retain the final immutable selection
     // snapshot briefly after the HWND is gone. A live reference must keep

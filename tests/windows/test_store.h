@@ -85,6 +85,8 @@ public:
     DWORD queued=0;
     bool showPanel=false;
     int caretReads=0, lineOffset=0;
+    bool rejectTextRead=false;
+    unsigned textReads=0;
     HWND popup() const {
         struct Match { HWND owner,found; } match{window,nullptr};
         EnumThreadWindows(GetCurrentThreadId(),[](HWND wnd,LPARAM cookie)->BOOL {
@@ -185,7 +187,11 @@ public:
         if (end<0) end=LONG(doc.size());
         if (start<0 || end<start || end>LONG(doc.size())) return TS_E_INVALIDPOS;
         ULONG len=ULONG(end-start);
-        if (buf && capacity) len=std::min(capacity,len);
+        if (buf && capacity) {
+            len=std::min(capacity,len);
+            ++textReads;
+            if (rejectTextRead) return E_ACCESSDENIED;
+        }
         if (n) *n=buf?len:0;
         if (buf && capacity) std::copy_n(doc.data()+start,len,buf);
         if (numRuns) *numRuns=0;

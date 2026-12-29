@@ -318,10 +318,14 @@ impl State {
             return Ok(false);
         }
         if !self.same(ctx) {
+            // A pass-through digit can precede the first edit in this field.
+            // Never inherit a fallback hint from a different document.
+            let hint = !self.has_context() && self.key_state.digit_hint.get();
             self.abandon(true);
             if !self.can_input() || self.has_context() {
                 return Ok(false);
             }
+            self.key_state.digit_hint.set(hint);
             self.context.replace(Some(ctx.clone()));
         }
         let cancel = command == Command::Input(Key::Escape);
@@ -446,12 +450,16 @@ impl State {
         };
         let epoch = self.epoch.get();
         let current = || self.same(ctx) && self.epoch.get() == epoch;
-        if !edit::accepts(ctx) || !self.preedit.can_write(ctx, ec) || !current() {
+        let Some(selection) = self
+            .preedit
+            .writable_selection(ctx, ec)
+            .filter(|_| current())
+        else {
             if current() {
                 self.abandon(true)
             }
             return Ok(false);
-        }
+        };
         let mut next = self.engine.borrow().as_ref().clone();
         let prior_mode = next.once() || self.chinese.get() && next.stage() != Stage::English;
         let flip = c == Command::FinishSwitch;
@@ -467,19 +475,24 @@ impl State {
             Command::FinishSwitch => Key::Raw,
             _ => return Ok(false),
         };
-        let blank = !next.composing();
+        // OnTestKeyDown may be repeated or skipped. Resolve the mark only
+        // when writing, after any earlier queued characters have landed.
+        let mut literal = next.decimal_mark(key).filter(|_| {
+            edit::after_digit(ctx, ec, &selection).unwrap_or(self.key_state.digit_hint.get())
+        });
+        if !current() {
+            return Ok(false);
+        }
         // The preceding key can finish a word, enter one-shot mode, or
         // change language before we get the lock. TSF already consumed
         // queued characters, so a literal must now be inserted in order.
-        let mut literal = None;
-        if queued
-            && blank
+        if literal.is_none()
+            && queued
+            && !next.composing()
             && let Some(ch) = key.printable()
         {
             let o = next.options();
-            if self.key_state.digit.get() && ch != ' ' && o.decimal_marks.contains(ch) {
-                literal = Some(ch);
-            } else if !self.chinese.get() {
+            if !self.chinese.get() {
                 if o.temp_chinese && key.matches(o.temp_key) {
                     key = Key::OnceChinese;
                 } else if o.full_width {
@@ -529,8 +542,8 @@ impl State {
             }
         }
         self.key_state
-            .digit
-            .set(blank && matches!(key, Key::Char('0'..='9') | Key::Wide('0'..='9')));
+            .digit_hint
+            .set(!next.composing() && commit.ends_with(modian_core::is_input_digit));
         let next = Rc::new(next);
         self.engine.replace(next.clone());
         if flip {
@@ -544,7 +557,10 @@ impl State {
         }
         let o = next.options();
         if key.printable().is_some() && next.stage() == Stage::Normal {
-            let invalid = next.list().is_empty() && next.composing() && next.code() != "z";
+            let invalid = next.list().is_empty()
+                && next.composing()
+                && next.code() != "z"
+                && !next.awaiting_pinyin();
             let many = next
                 .list()
                 .get(1)
