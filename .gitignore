@@ -16,3 +16,5 @@ __pycache__/
 *.tmp
 /profile.tsv
 /learning*.tsv
+*.mdwb
+*.mdpref

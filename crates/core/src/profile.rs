@@ -102,6 +102,7 @@ schema! {
     numbers {
         mode => "mode", 0,0,2;
         theme => "theme", 0,0,2;
+        skin => "skin", 0,0,12;
         font_size => "fontSize", 14,12,36;
         page_size => "pageSize", 5,3,9;
         switch_side => "switchSide", 0,0,2;

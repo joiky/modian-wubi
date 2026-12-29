@@ -1,0 +1,96 @@
+常用	输入方式	mode	Choice	输入方案	混输时优先显示五笔精确匹配。	五笔拼音混输|纯五笔|纯拼音
+常用	输入方式	startEnglish	Choice	打开输入法时	临时切换不会改动这个默认值。	中文|英文
+常用	输入方式	shiftSwitch	Flag	轻按 Shift 切换中英文	组合键和长按时输入的字母不会触发切换。	-
+常用	输入方式	tempKey	Character	临时英文引导键	默认按分号再打英文，回车上屏。双按引导键可输出标点。	-
+常用	输入方式	tempChinese	Flag	英文中临时输入中文	按同一个引导键，选定一个字或词后自动回到英文。	-
+常用	输入方式	shiftEnglish	Flag	Shift 加字母进入临时英文	半角状态下从大写字母开始输入，按回车返回中文。	-
+常用	宽度与标点	fullWidth	Flag	默认使用全角字符	默认用 Shift + 空格切换，影响英文字母、数字和符号。	-
+常用	宽度与标点	punctuation	Flag	使用中文标点	默认把 / 和 \ 转成 、。临时英文中按原样输出。	-
+常用	宽度与标点	traditional	Flag	简体输入，繁体输出	使用 Windows 字符映射转换候选。	-
+上屏	编码与上屏	automatic	Flag	四码唯一时自动上屏	遇到同码候选仍然等待选择。	-
+上屏	编码与上屏	rollover	Flag	第五码顶字上屏	满四码后继续输入，先提交当前候选，再开始新编码。	-
+上屏	编码与上屏	complete	Flag	逐码提示与编码补全	不足四码时，列出以当前字母开头的字词。	-
+上屏	编码与上屏	eraseInvalid	Flag	空码时自动清除	三或四码没有匹配且无法继续时清空编码。	-
+上屏	编码与上屏	enterAction	Choice	回车键的作用	临时英文始终按原文上屏。	提交原始编码|清除编码|选中高亮项
+上屏	编码与上屏	spaceInvalid	Flag	空码时按空格保留编码	关闭时按空格清除无效编码。	-
+上屏	编码与上屏	proofread	Flag	重码校对	选择首项时附带第二项，空码保留原始编码。请只在校对时使用。	-
+上屏	字词范围	singleOnly	Flag	只输入单字	过滤多字词组。	-
+上屏	字词范围	phraseFull	Flag	全码才显示五笔词组	前三码只显示单字，第四码开始显示词组。	-
+上屏	字词范围	commonOnly	Flag	只显示常用字词	按 GB 2312 汉字区筛选，关闭后显示全部字词。个人词库优先。	-
+上屏	字词范围	wildcardZ	Flag	编码中的 Z 作通配符	非首位的 Z 代替一个不确定的五笔字母。	-
+上屏	字词范围	repeat	Flag	Z 加空格复录	仅记住当前输入上下文的上一次选词，离开焦点自动清除。	-
+上屏	字词范围	repeatDrop	Flag	复录一次后清空	关闭时可连续重复上一个词。	-
+按键	中英文切换	switchSide	Choice	用于切换的 Shift	需在「常用」中启用轻按 Shift。	左右都可|仅左 Shift|仅右 Shift
+按键	中英文切换	shiftAction	Choice	有编码时轻按 Shift	切换前如何处理当前编码。	保留原始字母|提交高亮项|清除编码
+按键	中英文切换	tempSpace	Choice	临时英文中的空格	输入数字时空格确认转换结果，回车保留原数字。	提交并自动返回|提交并追加空格|继续输入空格
+按键	中英文切换	pinyinKey	Character	临时拼音和反查	按引导键后输入拼音，选词后返回原方案。	-
+按键	中英文切换	englishFallback	Flag	网址和邮箱前缀转临时英文	遇到下方前缀时，标点和字母按英文处理。	-
+按键	中英文切换	triggers	Field	自动英文前缀	每项为 1 到 8 个小写字母加一个半角符号，多项用空格分隔。	-
+按键	选重与翻页	shortcuts	Flag	使用快捷选重键	有候选时选词，没有编码时仍可引导英文。	-
+按键	选重与翻页	secondKey	Character	第二候选键	可以选择逗号、分号等。	-
+按键	选重与翻页	thirdKey	Character	第三候选键	选择时使用当前页的顺序。	-
+按键	选重与翻页	shiftPick	Flag	左右 Shift 选第二、第三候选	有候选时优先选词，无候选时按中英文切换规则处理。	-
+按键	选重与翻页	prevKey	Character	向前翻页	也可使用 Page Up。	-
+按键	选重与翻页	nextKey	Character	向后翻页	也可使用 Page Down。	-
+按键	选重与翻页	tabPages	Flag	Tab 翻到下一页	Shift + Tab 翻到上一页。	-
+按键	选重与翻页	arrowPages	Flag	方向键用于翻页	关闭时方向键移动高亮项。	-
+按键	选重与翻页	brackets	Flag	方括号取首尾字	[ 取当前词首字，] 取尾字。自定义选重和翻页键优先。	-
+按键	选重与翻页	numpad	Flag	数字小键盘参与选词		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keySettings	Shortcut	打开输入法设置	任务栏中英图标和候选窗也可右键打开。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyLanguage	Shortcut	切换中英文	独立于轻按 Shift 的附加组合键。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyWidth	Shortcut	切换全角和半角		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyPunctuation	Shortcut	切换中英文标点		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyScheme	Shortcut	切换纯五笔与混输		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyScript	Shortcut	切换简繁输出		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keySingle	Shortcut	切换单字输入		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyRare	Shortcut	临时显示全部字词	忽略常用字和隐藏过滤条件。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keySymbols	Shortcut	打开或切换软键盘	反复按键切换符号表，Esc 退出。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyLookup	Shortcut	查最近输入的编码	没有可查内容时打开个人词库。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyAdd	Shortcut	在线造词	刚输入两字以上时选词保存，否则打开个人词库。	-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyDictionary	Shortcut	打开个人词库		-
+快捷键	点击右侧按组合键，按 Backspace 清除	keyStatus	Shortcut	显示或隐藏浮动状态栏		-
+候选窗	大小和布局	fontSize	Range	候选字号	默认 14，跟随 Windows 显示缩放。	px
+候选窗	大小和布局	compact	Flag	紧凑候选窗	缩小边距、行距和切换提示，关闭后恢复宽松布局。	-
+候选窗	大小和布局	pageSize	Range	每页候选数量		个
+候选窗	大小和布局	vertical	Flag	纵向排列	每行一个候选，词内文字始终横排。横排放不下时自动换为纵排。	-
+候选窗	状态栏和位置	statusBar	Choice	状态栏	浮动栏左侧可拖动，右键打开设置。	只显示任务栏图标|跟随当前窗口|浮动，记住本次位置
+候选窗	状态栏和位置	showMode	Flag	切换时短暂显示状态	仅任务栏模式下，显示当前中英、宽度与标点。	-
+候选窗	状态栏和位置	follow	Flag	候选窗跟随光标	关闭后在当前屏幕工作区底部居中显示。	-
+候选窗	状态栏和位置	forceFollow	Flag	优先使用系统插入点	用于未能准确报告光标位置的经典桌面控件。	-
+候选窗	状态栏和位置	gap	Range	与光标的距离	按当前屏幕缩放比例调整。	px
+候选窗	状态栏和位置	inlineCode	Flag	在正文里显示待选编码	关闭后只在候选窗显示，确认后才写入正文。	-
+候选窗	字体和配色	skin	Choice	皮肤与外观	切换皮肤时高亮配色会随之恢复默认。	墨点青|竹影|青海波|梅花笺|上元灯|月白|千里江山|如意云|篆朱|云锦|荷风|霜雪|银杏
+候选窗	字体和配色	theme	Choice	明暗主题		跟随系统|浅色|深色
+候选窗	字体和配色	accent	Choice	高亮配色		跟随皮肤|靛蓝|朱红|藤紫|琥珀|石墨
+候选窗	字体和配色	typeface	Field	候选字体	输入已安装的 Windows 字体名称。	-
+候选窗	字体和配色	bold	Flag	加粗候选文字		-
+候选窗	字体和配色	showNumber	Flag	显示候选序号		-
+候选窗	字体和配色	showCode	Flag	显示编码提示	临时拼音反查可显示五笔编码。	-
+候选窗	字体和配色	codeStyle	Choice	编码显示方式		完整提示|只提示剩余编码|始终显示完整编码
+候选窗	字体和配色	mouseSelect	Flag	鼠标单击候选上屏		-
+候选窗	字体和配色	wheel	Flag	滚轮翻页		-
+候选窗	声音提示	alertEmpty	Flag	空码时发声		-
+候选窗	声音提示	alertMany	Flag	重码时发声		-
+候选窗	声音提示	keySound	Flag	输入编码时发声		-
+候选窗	声音提示	generalTone	Choice	系统提示音	实际效果取决于 Windows 声音方案。	默认提示|信息|警告|星号
+词库	五笔码表	table	Choice	切换五笔词库	默认极点 86。98 版使用独立码表，个人词条共用，学习记录分开保存。	极点五笔 86|五笔 98
+词库	联想与调序	phraseHint	Flag	提示已有词组	分开输入单字后，提示词库中已有的词和完整编码。	-
+词库	联想与调序	predict	Flag	启用词组联想	上屏后提示可以续接的字词，Esc 退出。	-
+词库	联想与调序	manualRank	Flag	在线调序和隐藏	Ctrl + 数字置顶。按 Delete 再按数字隐藏。适用于简体五笔精确候选。	-
+词库	联想与调序	autoRank	Flag	自动调频	在本机记住已选择的重码词组并优先显示。单字只手动调整。	-
+词库	联想与调序	smartHide	Flag	智能隐藏不用的候选	仅在本次输入服务中隐藏多次未选中的候选。	-
+词库	联想与调序	hideCount	Range	连续未选中次数		次
+词库	联想与调序	autoPhrase	Choice	自动造词	连续输入 2 至 4 个单字后可按组词规则再次输入。只在简体输入时生效。	关闭|仅本次使用|选中后保存到本机
+标点	全角、半角与数字	wideSpace	Flag	半角字符时仍使用全角空格	方便中文段首缩进。选词用的空格不受影响。	-
+标点	全角、半角与数字	decimalMarks	Field	数字后自动用半角	例如填写 ., 即可直接录入 12,345.67。	-
+标点	日期、时间和数字	numberWords	Flag	数字、金额和日期转换	临时英文中输入数字，空格输出中文数字，分号选人民币大写，回车原样输出。	-
+标点	日期、时间和数字	clockWords	Flag	启用时间编码	输入 year、date、week、time 或 now 后按空格上屏。	-
+标点	日期、时间和数字	datePattern	Field	date 的首选格式	yyyy 表示年，M 和 d 为月日，MM 和 dd 自动补零。	-
+标点	日期、时间和数字	timePattern	Field	time 的首选格式	HH、mm、ss 分别表示时、分、秒。	-
+标点	日期、时间和数字	nowPattern	Field	now 的首选格式	日期与时间之间可使用空格。	-
+符号	自定义软键盘	symbols	Field	常用符号	Shift + Esc 打开，再按一次切换下一组。数字或鼠标选符号。	-
+符号	自定义软键盘	math	Field	数学符号	按字母 a 到 z 可直接选前 26 个符号。	-
+符号	自定义软键盘	units	Field	单位和字母		-
+符号	自定义软键盘	serials	Field	数字序号		-
+符号	自定义软键盘	custom	Field	自定义符号	可直接粘贴符号，每个 Unicode 码点作为一项，忽略空格。	-
+短语	输入方式	quickKey	Character	快捷短语引导键	按引导键后输入字母，快速输入常用文本。	-

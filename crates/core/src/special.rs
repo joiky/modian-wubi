@@ -1,4 +1,5 @@
 use crate::{Candidate, Engine, Key, Learning, Source, Stage, format_number, valid_code};
+use std::sync::Arc;
 impl Engine {
     pub(crate) fn trigger(&self, c: Option<char>, partial: bool) -> bool {
         let o = &self.options;
@@ -9,15 +10,23 @@ impl Engine {
         {
             return false;
         }
-        let mut target = self.code.clone();
-        if let Some(c) = c {
-            target.push(c)
-        }
+        // Match the pending key separately; do not allocate a temporary
+        // composition string for every possible English trigger.
         o.triggers.split_ascii_whitespace().any(|p| {
+            let Some(rest) = p.strip_prefix(self.code.as_str()) else {
+                return false;
+            };
+            let rest = match c {
+                Some(ch) => match rest.strip_prefix(ch) {
+                    Some(tail) => tail,
+                    None => return false,
+                },
+                None => rest,
+            };
             if partial {
-                p.len() > target.len() && p.starts_with(&target)
+                !rest.is_empty()
             } else {
-                p == target
+                rest.is_empty()
             }
         })
     }
@@ -32,11 +41,13 @@ impl Engine {
         self.stage = Stage::Symbols;
         let o = &self.options;
         self.code = format!("F{}", group + 1);
-        self.candidates = [&o.symbols, &o.math, &o.units, &o.serials, &o.custom][group]
-            .chars()
-            .filter(|&c| c > ' ')
-            .map(|ch| Candidate::new(&ch.to_string(), "", Source::Symbol))
-            .collect();
+        self.candidates = Arc::new(
+            [&o.symbols, &o.math, &o.units, &o.serials, &o.custom][group]
+                .chars()
+                .filter(|&c| c > ' ')
+                .map(|ch| Candidate::new(&ch.to_string(), "", Source::Symbol))
+                .collect(),
+        );
     }
     pub(crate) fn quick(&mut self) {
         self.stage = Stage::Quick;
@@ -57,26 +68,30 @@ impl Engine {
                     _ => label.push(c),
                 }
             }
-            self.candidates
-                .push(Candidate::new(&label, &key.to_string(), Source::Literal));
+            Arc::make_mut(&mut self.candidates).push(Candidate::new(
+                &label,
+                &key.to_string(),
+                Source::Literal,
+            ));
         }
     }
     fn english_suggestions(&mut self) {
-        self.candidates.clear();
+        self.clear_candidates();
         self.selected = 0;
         let raw = &self.code[usize::from(self.prefixed)..];
         if raw.is_empty() {
             return;
         }
         if self.options.number_words {
-            self.candidates = format_number(raw)
-                .iter()
-                .map(|s| Candidate::new(s, "", Source::Literal))
-                .collect()
+            self.candidates = Arc::new(
+                format_number(raw)
+                    .iter()
+                    .map(|s| Candidate::new(s, "", Source::Literal))
+                    .collect(),
+            )
         }
         if self.candidates.is_empty() {
-            self.candidates
-                .push(Candidate::new(raw, "", Source::Literal))
+            Arc::make_mut(&mut self.candidates).push(Candidate::new(raw, "", Source::Literal))
         }
     }
     pub(crate) fn english(&mut self, key: Key) -> Option<String> {
@@ -153,7 +168,7 @@ impl Engine {
         }
     }
     pub(crate) fn special(&mut self, key: Key) -> Option<String> {
-        let o = self.options.clone();
+        let o = &self.options;
         match key {
             Key::Add => {
                 let chars: Vec<_> = self.recent.chars().collect();
@@ -163,8 +178,11 @@ impl Engine {
                         let word: String = chars[chars.len() - n..].iter().collect();
                         let code = self.table.encode(&word);
                         if valid_code(&code) {
-                            self.candidates
-                                .push(Candidate::new(&word, &code, Source::Learned))
+                            Arc::make_mut(&mut self.candidates).push(Candidate::new(
+                                &word,
+                                &code,
+                                Source::Learned,
+                            ))
                         }
                     }
                     if !self.candidates.is_empty() {
@@ -195,12 +213,15 @@ impl Engine {
                     if self.code.is_empty() {
                         self.code = "?".into()
                     }
-                    self.candidates
-                        .push(Candidate::new(&word, &self.code, Source::Prediction));
+                    Arc::make_mut(&mut self.candidates).push(Candidate::new(
+                        &word,
+                        &self.code,
+                        Source::Prediction,
+                    ));
                     for c in word.chars() {
                         let ch = c.to_string();
                         if ch != word {
-                            self.candidates.push(Candidate::new(
+                            Arc::make_mut(&mut self.candidates).push(Candidate::new(
                                 &ch,
                                 self.table.reverse(&ch),
                                 Source::Prediction,

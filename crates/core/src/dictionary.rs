@@ -8,46 +8,87 @@ static WUBI98: Index = Index(include_bytes!(concat!(env!("OUT_DIR"), "/wubi98.bi
 static PINYIN: Index = Index(include_bytes!(concat!(env!("OUT_DIR"), "/pinyin.bin")));
 
 impl Index {
+    // See the MDUTF803 layout emitted by build.rs. Wubi codes fit in their
+    // row, while pinyin codes can be longer and live in the UTF-8 pool.
+    const HEADER: usize = 24;
+    const ROW: usize = 12;
+    const SHORTLIST: usize = 8 + 48 * 4;
+
     fn u32(self, pos: usize) -> usize {
         u32::from_le_bytes(self.0[pos..pos + 4].try_into().unwrap()) as usize
     }
     fn len(self) -> usize {
         self.u32(8)
     }
-    fn part(self, i: usize, which: usize) -> &'static str {
-        let entry = 16 + i * 16;
-        let size_pos = entry + 8 + which * 2;
-        let len = u16::from_le_bytes([self.0[size_pos], self.0[size_pos + 1]]) as usize;
-        let start = 16 + self.len() * 16 + self.u32(12) * 4 + self.u32(entry + which * 4);
-        std::str::from_utf8(&self.0[start..start + len]).expect("invalid compiled table")
+    fn code_bytes(self, i: usize) -> &'static [u8] {
+        let entry = Self::HEADER + i * Self::ROW;
+        let len = self.0[entry + 11] as usize;
+        let start = if self.u32(12) == 0 {
+            self.u32(20) + self.u32(entry)
+        } else {
+            entry
+        };
+        &self.0[start..start + len]
+    }
+    fn word_bytes(self, i: usize) -> &'static [u8] {
+        let packed = self.u32(Self::HEADER + i * Self::ROW + 4);
+        let start = self.u32(20) + (packed & 0xff_ffff);
+        &self.0[start..start + (packed >> 24)]
     }
     fn code(self, i: usize) -> &'static str {
-        self.part(i, 0)
+        std::str::from_utf8(self.code_bytes(i)).expect("invalid compiled code")
     }
     fn word(self, i: usize) -> &'static str {
-        self.part(i, 1)
+        std::str::from_utf8(self.word_bytes(i)).expect("invalid compiled word")
     }
     fn weight(self, i: usize) -> u64 {
-        self.u32(16 + i * 16 + 12) as u64
+        (self.u32(Self::HEADER + i * Self::ROW + 8) & 0xff_ffff) as u64
     }
     fn by_word(self, index: usize) -> usize {
-        self.u32(16 + self.len() * 16 + index * 4)
+        self.u32(Self::HEADER + self.len() * Self::ROW + index * 4)
     }
     fn lower(self, key: &str, reverse: bool) -> usize {
         let (mut l, mut r) = (0, if reverse { self.u32(12) } else { self.len() });
+        if reverse
+            && r > 0
+            && let Some(ch @ '\u{3400}'..='\u{9fff}') = key.chars().next()
+        {
+            let start = Self::HEADER + self.len() * Self::ROW + r * 4;
+            let offset = start + (ch as usize - 0x3400) * 4;
+            l = self.u32(offset);
+            if key.len() == ch.len_utf8() {
+                return l;
+            }
+            r = self.u32(offset + 4);
+        }
         while l < r {
             let mid = l + (r - l) / 2;
             let word = if reverse {
-                self.word(self.by_word(mid))
+                self.word_bytes(self.by_word(mid))
             } else {
-                self.code(mid)
+                self.code_bytes(mid)
             };
-            if word < key { l = mid + 1 } else { r = mid }
+            if word < key.as_bytes() {
+                l = mid + 1
+            } else {
+                r = mid
+            }
         }
         l
     }
     fn matching(self, key: &str) -> impl Iterator<Item = usize> {
-        (self.lower(key, false)..self.len()).take_while(move |&i| self.code(i).starts_with(key))
+        (self.lower(key, false)..self.len())
+            .take_while(move |&i| self.code_bytes(i).starts_with(key.as_bytes()))
+    }
+    fn shortlist(self, key: &str) -> Option<impl Iterator<Item = usize>> {
+        let mut prefix = [0; 8];
+        prefix.get_mut(..key.len())?.copy_from_slice(key.as_bytes());
+        let end = self.u32(20);
+        let lists = &self.0[end - self.u32(16)..end];
+        let lists = lists.as_chunks::<{ Self::SHORTLIST }>().0;
+        let at = lists.binary_search_by(|row| row[..8].cmp(&prefix)).ok()?;
+        let rows = lists[at][8..].as_chunks::<4>().0;
+        Some(rows.iter().map(|&b| u32::from_le_bytes(b) as usize))
     }
 }
 
@@ -86,7 +127,7 @@ impl Table {
         let at = idx.lower(text, true);
         if at < idx.len() {
             let i = idx.by_word(at);
-            if idx.word(i) == text {
+            if idx.word_bytes(i) == text.as_bytes() {
                 return idx.code(i);
             }
         }
@@ -123,12 +164,15 @@ impl Table {
             return;
         }
         let idx = self.index(py);
-        for i in idx.matching(key) {
-            if idx.code(i) != key {
+        // The compiler has already deduplicated (code, word) pairs. Only
+        // compare against candidates supplied by earlier sources.
+        let prior = out.len();
+        for i in idx.lower(key, false)..idx.len() {
+            if idx.code_bytes(i) != key.as_bytes() {
                 break;
             }
             let word = idx.word(i);
-            if out.iter().any(|c| c.text == word) {
+            if out[..prior].iter().any(|c| c.text == word) {
                 continue;
             }
             let (hint, src) = if py {
@@ -144,11 +188,15 @@ impl Table {
             return;
         }
         let idx = self.index(py);
+        if let Some(rows) = idx.shortlist(key) {
+            self.append_completions(py, rows, out);
+            return;
+        }
         // Keep only the best 48 matches. Equal ranks retain upstream order.
-        let mut best: Vec<(u64, usize)> = Vec::with_capacity(48);
+        let mut best: Vec<(u64, usize)> = Vec::new();
         for i in idx.matching(key) {
-            let code = idx.code(i);
-            if code == key {
+            let code = idx.code_bytes(i);
+            if code.len() == key.len() {
                 continue;
             }
             let score = idx.weight(i) + if py { 0 } else { (5 - code.len() as u64) << 32 };
@@ -161,7 +209,16 @@ impl Table {
             }
             best.insert(at, (score, i));
         }
-        for (_, i) in best {
+        self.append_completions(py, best.into_iter().map(|(_, i)| i), out);
+    }
+    fn append_completions(
+        self,
+        py: bool,
+        rows: impl Iterator<Item = usize>,
+        out: &mut Vec<Candidate>,
+    ) {
+        let idx = self.index(py);
+        for i in rows {
             let word = idx.word(i);
             if out.iter().any(|c| c.text == word) {
                 continue;
@@ -188,22 +245,30 @@ impl Table {
             return;
         }
         let idx = self.index(false);
-        for i in idx.matching(prefix) {
-            if out.len() >= 300 {
+        // Inline, zero-padded codes let us test all specified letters at
+        // once. Keep the length check because z must match a real letter.
+        let mut bytes = [0; 4];
+        bytes[..key.len()].copy_from_slice(key.as_bytes());
+        let expected = u32::from_le_bytes(bytes);
+        let mask = u32::from_le_bytes(bytes.map(|b| if b == b'z' { 0 } else { 255 }));
+        let prefix_mask = (1u32 << (8 * prefix.len())) - 1;
+        let start = idx.lower(prefix, false);
+        let rows =
+            &idx.0[Index::HEADER + start * Index::ROW..Index::HEADER + idx.len() * Index::ROW];
+        let prior = out.len();
+        let mut seen = std::collections::HashSet::new();
+        for (offset, row) in rows.as_chunks::<{ Index::ROW }>().0.iter().enumerate() {
+            let different = u32::from_le_bytes(row[..4].try_into().unwrap()) ^ expected;
+            if different & prefix_mask != 0 || out.len() >= 300 {
                 break;
             }
-            let code = idx.code(i);
-            if code.len() != key.len()
-                || !key
-                    .bytes()
-                    .zip(code.bytes())
-                    .all(|(k, v)| k == b'z' || k == v)
-            {
+            if different & mask != 0 || row[11] as usize != key.len() {
                 continue;
             }
+            let i = start + offset;
             let word = idx.word(i);
-            if !out.iter().any(|c| c.text == word) {
-                out.push(Candidate::new(word, code, Source::Wildcard))
+            if seen.insert(word) && !out[..prior].iter().any(|c| c.text == word) {
+                out.push(Candidate::new(word, idx.code(i), Source::Wildcard))
             }
         }
     }
@@ -245,7 +310,7 @@ mod tests {
     #[test]
     fn all_tables_sorted_and_indexed() {
         for idx in [WUBI86, WUBI98, PINYIN] {
-            assert_eq!(&idx.0[..8], b"MDUTF802");
+            assert_eq!(&idx.0[..8], b"MDUTF803");
             for i in 0..idx.len() {
                 assert!(!idx.code(i).is_empty() && !idx.word(i).is_empty());
                 if i > 0 {
@@ -256,6 +321,9 @@ mod tests {
                     if i > 0 {
                         assert!(idx.word(idx.by_word(i - 1)) <= word);
                     }
+                    if i == 0 || idx.word(idx.by_word(i - 1)) != word {
+                        assert_eq!(idx.lower(word, true), i, "{word:?}");
+                    }
                 }
             }
             eprintln!("{} pairs", idx.len());
@@ -264,5 +332,59 @@ mod tests {
         assert_eq!(Table::Jidian86.encode("墨点"), "lfhk");
         assert_eq!(Table::Jidian86.reverse("极点"), "sehk");
         assert_eq!(Table::Wubi98.reverse("极点"), "sbhk");
+    }
+
+    #[test]
+    fn every_shortlist_matches_a_stable_full_sort() {
+        for idx in [WUBI86, WUBI98, PINYIN] {
+            let shape = idx.u32(12) > 0;
+            let end = idx.u32(20);
+            let lists = &idx.0[end - idx.u32(16)..end];
+            assert!(!lists.is_empty());
+            for list in lists.as_chunks::<{ Index::SHORTLIST }>().0 {
+                let key = std::str::from_utf8(&list[..8])
+                    .unwrap()
+                    .trim_end_matches('\0');
+                let mut expected: Vec<_> =
+                    idx.matching(key).filter(|&i| idx.code(i) != key).collect();
+                expected.sort_by_key(|&i| {
+                    (
+                        if shape { idx.code(i).len() } else { 0 },
+                        Reverse(idx.weight(i)),
+                    )
+                });
+                expected.truncate(48);
+                let actual: Vec<_> = idx.shortlist(key).unwrap().collect();
+                assert_eq!(actual, expected, "{key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn wildcard_masks_match_letter_by_letter() {
+        for table in [Table::Jidian86, Table::Wubi98] {
+            let idx = table.index(false);
+            for key in ["wz", "wzz", "wzzz", "wzvb", "khzg", "kzzg", "wqvz", "azaz"] {
+                let mut expected = Vec::new();
+                for i in idx.matching(key.split_once('z').unwrap().0) {
+                    let code = idx.code(i);
+                    if code.len() == key.len()
+                        && key
+                            .bytes()
+                            .zip(code.bytes())
+                            .all(|(k, v)| k == b'z' || k == v)
+                        && !expected.iter().any(|c: &Candidate| c.text == idx.word(i))
+                    {
+                        expected.push(Candidate::new(idx.word(i), code, Source::Wildcard));
+                    }
+                    if expected.len() == 300 {
+                        break;
+                    }
+                }
+                let mut actual = Vec::new();
+                table.wildcard(key, &mut actual);
+                assert_eq!(actual, expected, "{key:?}");
+            }
+        }
     }
 }
