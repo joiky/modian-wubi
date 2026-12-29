@@ -1,0 +1,606 @@
+#include "test_store.h"
+#include <ctffunc.h>
+#include <fstream>
+#include <filesystem>
+#include <UIAutomation.h>
+namespace {
+// TF_TMAE_NOACTIVATETIP keeps system IMEs inactive. Windows rejects the
+// foreground key and provider subscriptions of an isolated, unregistered DLL.
+// Scope those two sinks to this test thread. The installed probe tests their
+// actual Windows registration. Keep TSF handling the document and UI elements.
+class LocalKeys final : public ITfThreadMgr, public ITfKeystrokeMgr, public ITfSourceSingle {
+    ComPtr<ITfThreadMgr> real_;
+    LONG refs_=1;
+public:
+    ComPtr<ITfKeyEventSink> sink;
+    ComPtr<ITfFunctionProvider> functions;
+    STDMETHODIMP AdviseSingleSink(TfClientId,REFIID iid,IUnknown* ptr) override {
+        if (iid!=__uuidof(ITfFunctionProvider) || !ptr || functions) return E_INVALIDARG;
+        return ptr->QueryInterface(IID_PPV_ARGS(&functions));
+    }
+    STDMETHODIMP UnadviseSingleSink(TfClientId,REFIID iid) override {
+        if (iid!=__uuidof(ITfFunctionProvider) || !functions) return E_INVALIDARG;
+        functions.Reset();return S_OK;
+    }
+    explicit LocalKeys(ITfThreadMgr* tm):real_(tm){}
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if (!out) return E_POINTER;
+        if (iid==IID_IUnknown || iid==__uuidof(ITfThreadMgr)) *out=static_cast<ITfThreadMgr*>(this);
+        else if (iid==__uuidof(ITfKeystrokeMgr)) *out=static_cast<ITfKeystrokeMgr*>(this);
+        else if (iid==__uuidof(ITfSourceSingle)) *out=static_cast<ITfSourceSingle*>(this);
+        else return real_->QueryInterface(iid,out);
+        AddRef();return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        auto n=InterlockedDecrement(&refs_);
+        if (!n) delete this;
+        return n;
+    }
+    STDMETHODIMP Activate(TfClientId* id) override {return real_->Activate(id);}
+    STDMETHODIMP Deactivate() override {return real_->Deactivate();}
+    STDMETHODIMP CreateDocumentMgr(ITfDocumentMgr** out) override {return real_->CreateDocumentMgr(out);}
+    STDMETHODIMP EnumDocumentMgrs(IEnumTfDocumentMgrs** out) override {return real_->EnumDocumentMgrs(out);}
+    STDMETHODIMP GetFocus(ITfDocumentMgr** out) override {return real_->GetFocus(out);}
+    STDMETHODIMP SetFocus(ITfDocumentMgr* d) override {return real_->SetFocus(d);}
+    STDMETHODIMP AssociateFocus(HWND w,ITfDocumentMgr* d,ITfDocumentMgr** prev) override {return real_->AssociateFocus(w,d,prev);}
+    STDMETHODIMP IsThreadFocus(BOOL* focus) override {return real_->IsThreadFocus(focus);}
+    STDMETHODIMP GetFunctionProvider(REFCLSID id,ITfFunctionProvider** out) override {
+        if (id==md::ServiceId) return functions?functions.CopyTo(out):TF_E_NOPROVIDER;
+        return real_->GetFunctionProvider(id,out);
+    }
+    STDMETHODIMP EnumFunctionProviders(IEnumTfFunctionProviders** out) override {return real_->EnumFunctionProviders(out);}
+    STDMETHODIMP GetGlobalCompartment(ITfCompartmentMgr** out) override {return real_->GetGlobalCompartment(out);}
+    STDMETHODIMP AdviseKeyEventSink(TfClientId,ITfKeyEventSink* keys,BOOL foreground) override {
+        if (!keys || !foreground || sink) return E_INVALIDARG;
+        sink=keys;return S_OK;
+    }
+    STDMETHODIMP UnadviseKeyEventSink(TfClientId) override {sink.Reset();return S_OK;}
+    STDMETHODIMP GetForeground(CLSID* id) override {*id=md::ServiceId;return S_OK;}
+    STDMETHODIMP TestKeyDown(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP TestKeyUp(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP KeyDown(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP KeyUp(WPARAM,LPARAM,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP GetPreservedKey(ITfContext*,const TF_PRESERVEDKEY*,GUID*) override {return E_NOTIMPL;}
+    STDMETHODIMP IsPreservedKey(REFGUID,const TF_PRESERVEDKEY*,BOOL*) override {return E_NOTIMPL;}
+    STDMETHODIMP PreserveKey(TfClientId,REFGUID,const TF_PRESERVEDKEY*,const WCHAR*,ULONG) override {return E_NOTIMPL;}
+    STDMETHODIMP UnpreserveKey(REFGUID,const TF_PRESERVEDKEY*) override {return E_NOTIMPL;}
+    STDMETHODIMP SetPreservedKeyDescription(REFGUID,const WCHAR*,ULONG) override {return E_NOTIMPL;}
+    STDMETHODIMP GetPreservedKeyDescription(REFGUID,BSTR*) override {return E_NOTIMPL;}
+    STDMETHODIMP SimulatePreservedKey(ITfContext*,REFGUID,BOOL*) override {return E_NOTIMPL;}
+};
+
+void save(HWND hwnd,const std::filesystem::path& destination) {
+    RECT r{};
+    GetClientRect(hwnd,&r);
+    auto dc=GetDC(hwnd);
+    auto mem=CreateCompatibleDC(dc);
+    BITMAPINFO info{};
+    auto& h=info.bmiHeader;
+    h.biSize=sizeof(h); h.biWidth=r.right;h.biHeight=-r.bottom;h.biPlanes=1;
+    h.biBitCount=32; h.biCompression=BI_RGB;
+    void* pixels=nullptr;
+    auto image=CreateDIBSection(mem,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    CHECK(image && pixels);
+    auto old=SelectObject(mem,image);
+    SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(mem),PRF_CLIENT);
+    GdiFlush();
+    BITMAPFILEHEADER head{};
+    head.bfType=0x4d42;
+    head.bfOffBits=sizeof(head)+sizeof(h);
+    head.bfSize=head.bfOffBits+4*r.right*r.bottom;
+    std::ofstream out(destination,std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&head),sizeof(head));
+    out.write(reinterpret_cast<const char*>(&h),sizeof(h));
+    out.write(static_cast<char*>(pixels),4*r.right*r.bottom);
+    CHECK(out.good());
+    SelectObject(mem,old);
+    DeleteObject(image);DeleteDC(mem);ReleaseDC(hwnd,dc);
+}
+using CreateClass=HRESULT(WINAPI*)(REFCLSID,REFIID,void**);
+using CanUnload=HRESULT(WINAPI*)();
+void test(HMODULE dll) {
+    auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
+    CHECK(create);
+    CHECK(GetProcAddress(dll,"DllRegisterServer") && GetProcAddress(dll,"DllUnregisterServer"));
+    ComPtr<IClassFactory> factory;
+    OK(create(md::ServiceId,IID_PPV_ARGS(&factory)));
+    ComPtr<ITfTextInputProcessorEx> tip;
+    OK(factory->CreateInstance(nullptr,IID_PPV_ARGS(&tip)));
+    ComPtr<ITfTextInputProcessor> base;
+    OK(tip.As(&base));
+    ComPtr<ITfKeyEventSink> key;
+    OK(tip.As(&key));
+    ComPtr<ITfFnConfigure> config;
+    OK(tip.As(&config));
+    BSTR description=nullptr;
+    OK(config->GetDisplayName(&description));
+    CHECK(std::wstring(description)==L"墨点五笔设置");SysFreeString(description);
+    CHECK(config->Show(nullptr,0x409,md::ProfileId)==E_INVALIDARG);
+    ComPtr<ITfFunctionProvider> provider;
+    OK(tip.As(&provider));
+    ComPtr<IUnknown> option;
+    OK(provider->GetFunction(GUID_NULL,__uuidof(ITfFnConfigure),&option));
+    CHECK(option);
+    ComPtr<ITfThreadMgrEx> thread;
+    OK(CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&thread)));
+    TfClientId appId=0,tipId=0;
+    OK(thread->ActivateEx(&appId,TF_TMAE_NOACTIVATETIP|TF_TMAE_NOACTIVATEKEYBOARDLAYOUT));
+    ComPtr<ITfClientId> clients;
+    OK(thread.As(&clients));
+    OK(clients->GetClientId(md::ServiceId,&tipId));
+    ComPtr<ITfDocumentMgr> document;
+    OK(thread->CreateDocumentMgr(&document));
+    ComPtr<Host> host;
+    host.Attach(new Host);
+    CHECK(host->window);
+    ComPtr<ITfContext> ctx;
+    TfEditCookie edit=0;
+    OK(document->CreateContext(appId,0,static_cast<ITextStoreACP*>(host.Get()),&ctx,&edit));
+    OK(document->Push(ctx.Get()));
+    OK(thread->SetFocus(document.Get()));
+    ComPtr<ITfSource> events;
+    OK(thread.As(&events));
+    DWORD cookie=TF_INVALID_COOKIE;
+    OK(events->AdviseSink(__uuidof(ITfUIElementSink),static_cast<ITfUIElementSink*>(host.Get()),&cookie));
+    ComPtr<LocalKeys> local;
+    local.Attach(new LocalKeys(thread.Get()));
+    OK(tip->ActivateEx(local.Get(),tipId,TF_TMF_UIELEMENTENABLEDONLY));
+    CHECK(local->sink.Get()==key.Get());
+    {
+        ComPtr<ITfFunctionProvider> settingsProvider;
+        OK(local->GetFunctionProvider(md::ServiceId,&settingsProvider));
+        CHECK(settingsProvider);
+        ComPtr<IUnknown> configure;
+        OK(settingsProvider->GetFunction(GUID_NULL,__uuidof(ITfFnConfigure),&configure));
+        ComPtr<ITfFnConfigure> dialog;
+        OK(configure.As(&dialog));
+        BSTR caption=nullptr;
+        OK(dialog->GetDisplayName(&caption));
+        CHECK(caption && std::wstring(caption)==L"墨点五笔设置");
+        SysFreeString(caption);
+    }
+    OK(key->OnSetFocus(TRUE));
+    auto simulate=[&](UINT vk,bool expected=true,bool wait=true) {
+        BOOL eaten=FALSE;
+        OK(key->OnTestKeyDown(ctx.Get(),vk,0,&eaten));
+        if (!!eaten!=expected) std::cerr<<"vk "<<vk<<" test-eaten "<<eaten<<" expected "<<expected<<"\n";
+        CHECK(!!eaten==expected);
+        if (!eaten) return;
+        OK(key->OnKeyDown(ctx.Get(),vk,0,&eaten));
+        if (!eaten) std::cerr<<"vk "<<vk<<" down failed, doc "<<host->doc.size()<<" started "<<host->began<<"\n";
+        CHECK(eaten);
+        OK(key->OnTestKeyUp(ctx.Get(),vk,0,&eaten));
+        CHECK(eaten);
+        OK(key->OnKeyUp(ctx.Get(),vk,0,&eaten));
+        CHECK(eaten);
+        if (wait) host->drain();
+    };
+    auto type=[&](std::string_view codes) { for (unsigned char k:codes) simulate(UINT(k)); };
+    type("WQVB");
+    std::cout<<"TSF inline: "<<host->began<<" begin, "<<host->updates<<" candidate updates, "
+             <<host->doc.size()<<" UTF-16 units\n";
+    CHECK(host->doc==L"wqvb");
+    CHECK(host->began==1 && host->ended==0);
+    CHECK(host->uiId!=TF_INVALID_UIELEMENTID);
+    {
+        ComPtr<ITfUIElementMgr> ui;
+        OK(thread.As(&ui));
+        ComPtr<ITfUIElement> uiElem;
+        OK(ui->GetUIElement(host->uiId,&uiElem));
+        ComPtr<ITfCandidateListUIElementBehavior> choices;
+        OK(uiElem.As(&choices));
+        UINT count=0;
+        OK(choices->GetCount(&count));
+        CHECK(count>=2);
+        UINT pages=0;
+        OK(choices->GetPageIndex(nullptr,0,&pages));
+        CHECK(pages>0);
+        std::vector<UINT> indices(pages,777);
+        OK(choices->GetPageIndex(indices.data(),pages,&pages));
+        CHECK(indices.front()==0);
+        UINT badIndex=3;
+        CHECK(choices->SetPageIndex(&badIndex,1)==E_INVALIDARG);
+        CHECK(choices->SetSelection(count)==E_INVALIDARG);
+        BSTR word=nullptr;
+        OK(choices->GetString(0,&word));
+        CHECK(std::wstring(word)==L"你好");
+        SysFreeString(word);
+        OK(choices->SetSelection(1));
+        host->drain();
+        OK(choices->Finalize());
+        host->drain();
+        CHECK(host->doc==L"您好");
+        CHECK(host->ended==1 && host->hidden==1);
+        CHECK(FAILED(choices->Finalize()) && FAILED(choices->Abort()));
+        OK(choices->GetCount(&count));CHECK(count==0);
+    }
+    type("KHLG ");
+    CHECK(host->doc==L"您好中国");
+    type("GGTTLTIF");
+    CHECK(host->doc==L"您好中国五笔输入法");
+    type("WQV");
+    simulate(VK_ESCAPE);
+    CHECK(host->doc==L"您好中国五笔输入法");
+    type("ZNIHAO ");
+    CHECK(host->doc==L"您好中国五笔输入法你好");
+    type("WQ");
+    OK(key->OnSetFocus(FALSE));
+    host->drain();
+    OK(key->OnSetFocus(TRUE));
+    CHECK(host->doc==L"您好中国五笔输入法你好");
+    host->setDocument(L"abc",1,2);
+    type("WQVB");
+    CHECK(host->doc==L"abc");
+    simulate(VK_ESCAPE);
+    CHECK(host->doc==L"abc" && host->a==1 && host->b==2);
+    type("KHLG ");
+    CHECK(host->doc==L"a中国c");
+    host->setDocument(L"",0,0);
+    host->allow=false;
+    type("WQVB");
+    CHECK(host->doc.empty());
+    type(" ");
+    CHECK(host->doc==L"你好");
+    host->allow=true;
+    host->disable(true);
+    simulate('N',false);
+    host->disable(false);
+    LONG_PTR normal=GetWindowLongPtrW(host->window,GWL_STYLE);
+    SetWindowLongPtrW(host->window,GWL_STYLE,normal|ES_PASSWORD);
+    simulate('B',false);
+    SetWindowLongPtrW(host->window,GWL_STYLE,normal);
+    host->defer=true;
+    simulate('K',true,false);
+    host->drain();
+    type("HLG ");
+    CHECK(host->doc==L"你好中国");
+    host->setDocument(L"",0,0);
+    simulate(VK_OEM_2);
+    CHECK(host->doc==L"、");
+    simulate(VK_OEM_1);type("ABC");simulate(VK_OEM_2);type("XYZ ");
+    CHECK(host->doc==L"、abc/xyz");
+    type("KHLG");simulate(VK_OEM_1);
+    CHECK(host->doc==L"、abc/xyz跨国");
+    simulate(VK_OEM_1);simulate(VK_OEM_1);
+    CHECK(host->doc==L"、abc/xyz跨国；");
+    auto shiftTap=[&]() {
+        BOOL eaten=FALSE;
+        OK(key->OnTestKeyDown(ctx.Get(),VK_SHIFT,0x360001,&eaten));
+        CHECK(!eaten);
+        OK(key->OnTestKeyUp(ctx.Get(),VK_SHIFT,0xc0360001,&eaten));
+        CHECK(eaten);
+        OK(key->OnKeyUp(ctx.Get(),VK_SHIFT,0xc0360001,&eaten));
+        CHECK(eaten);
+        host->drain();
+    };
+    shiftTap();
+    simulate('A',false);simulate(VK_OEM_2,false);
+    simulate(VK_OEM_1);type("KHLG ");
+    CHECK(host->doc==L"、abc/xyz跨国；中国");
+    simulate('A',false);
+    shiftTap();type("WQVB ");
+    CHECK(host->doc==L"、abc/xyz跨国；中国你好");
+    {
+        ComPtr<ITfLangBarItemMgr> lang;
+        OK(thread.As(&lang));
+        ComPtr<ITfLangBarItem> item;
+        OK(lang->GetItem(GUID_LBI_INPUTMODE,&item));
+        CHECK(item);
+        TF_LANGBARITEMINFO info{};OK(item->GetInfo(&info));
+        CHECK(info.clsidService==md::ServiceId);
+        ComPtr<ITfLangBarItemButton> mode;
+        OK(item.As(&mode));
+        ComPtr<ITfCompartmentMgr> compartments;
+        ComPtr<ITfCompartment> conversion;
+        OK(thread.As(&compartments));
+        OK(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,&conversion));
+        auto width=[&]() {
+            VARIANT v{};OK(conversion->GetValue(&v));CHECK(v.vt==VT_I4);
+            return (v.lVal&TF_CONVERSIONMODE_FULLSHAPE)!=0;
+        };
+        CHECK(!width());
+        OK(mode->OnMenuSelect(md::SwitchWidth));
+        CHECK(width());
+        type("1");simulate(VK_OEM_PERIOD,false);
+        CHECK(host->doc.ends_with(L"１"));
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"１、"));
+        OK(mode->OnMenuSelect(md::SwitchPunctuation));simulate(VK_OEM_2);
+        CHECK(host->doc.ends_with(L"１、／"));
+        OK(mode->OnClick(TF_LBI_CLK_LEFT,{},nullptr));
+        type("X2 ");CHECK(host->doc.ends_with(L"ｘ２　"));
+        OK(mode->OnMenuSelect(md::SwitchWidth));
+        simulate('X',false);simulate(VK_OEM_2,false);
+        OK(mode->OnClick(TF_LBI_CLK_LEFT,{},nullptr));
+        OK(mode->OnMenuSelect(md::SwitchPunctuation));
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"ｘ２　、"));
+        type("WQVB");shiftTap();
+        CHECK(host->doc.ends_with(L"、wqvb"));
+        simulate('X',false);
+        shiftTap();
+        type("KHLG ");CHECK(host->doc.ends_with(L"wqvb中国"));
+        simulate(VK_OEM_1);
+        type("HELLO");
+        simulate(VK_ESCAPE);
+        CHECK(host->doc.ends_with(L"wqvb中国"));
+        // Simulate a host changing the TSF conversion compartment. No OS keystrokes.
+        VARIANT v{};v.vt=VT_I4;v.lVal=TF_CONVERSIONMODE_NATIVE|TF_CONVERSIONMODE_FULLSHAPE;
+        OK(conversion->SetValue(appId,&v));
+        type("7");CHECK(host->doc.ends_with(L"中国７"));
+        v.lVal=TF_CONVERSIONMODE_NATIVE;
+        OK(conversion->SetValue(appId,&v));
+        simulate('7',false);
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"７、"));
+
+        // SetKeyboardState affects this isolated test thread only. It neither
+        // generates keyboard events nor changes input to another application.
+        auto chord=[&](bool ctrl,bool shift,UINT vk,bool run=true) {
+            BYTE saved[256]{},state[256]{};
+            CHECK(GetKeyboardState(saved));
+            state[VK_SHIFT]=state[VK_LSHIFT]=shift?0x80:0;
+            state[VK_CONTROL]=state[VK_LCONTROL]=ctrl?0x80:0;
+            CHECK(SetKeyboardState(state));
+            try {
+                BOOL used=FALSE;
+                if (shift) {
+                    OK(key->OnTestKeyDown(ctx.Get(),VK_SHIFT,0x2a0001,&used));CHECK(!used);
+                }
+                if (run) simulate(vk,true,false);
+                else {OK(key->OnTestKeyDown(ctx.Get(),vk,1,&used));CHECK(used);}
+                if (shift) {
+                    OK(key->OnTestKeyUp(ctx.Get(),VK_SHIFT,0xc02a0001,&used));CHECK(!used);
+                }
+            } catch (...) { SetKeyboardState(saved);throw; }
+            CHECK(SetKeyboardState(saved));
+            host->drain();
+        };
+        chord(true,true,VK_F12,false);
+        chord(true,true,VK_F11,false);
+        chord(false,true,VK_SPACE);CHECK(width());
+        type("9");simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"９、"));
+        chord(true,false,VK_OEM_PERIOD);
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"９、／"));
+        chord(false,true,VK_SPACE);CHECK(!width());
+        simulate(VK_OEM_2,false);
+        chord(true,false,VK_OEM_PERIOD);
+        simulate(VK_OEM_2);CHECK(host->doc.ends_with(L"９、／、"));
+        chord(false,true,'A');type("BC");simulate(VK_OEM_2);type("DEF");simulate(VK_RETURN);
+        type("WQVB ");CHECK(host->doc.ends_with(L"Abc/def你好"));
+        std::cout<<"PASS Shift+Space, Ctrl+period, one-shot English and settings hotkey routing\n";
+    }
+    // An editor may queue the write lock indefinitely. Escape must dismiss
+    // the list immediately and invalidate a space already waiting to commit.
+    host->setDocument(L"",0,0);
+    type("WQ");
+    CHECK(host->uiId!=TF_INVALID_UIELEMENTID);
+    host->defer=true;
+    for (UINT vk:{'V','B',' '}) simulate(vk,true,false);
+    simulate(VK_ESCAPE,true,false);
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    host->drain();
+    CHECK(host->doc.empty());
+    type("KHLG ");
+    CHECK(host->doc==L"中国");
+    // Escape itself may be the first key for which the host rejects sync.
+    type("WQ");
+    host->defer=true;
+    simulate(VK_ESCAPE,true,false);
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    host->drain();
+    CHECK(host->doc==L"中国");
+    // No extra key should be required to flush a burst. Multiple completed
+    // words in a single delayed edit session keep the order the user typed.
+    host->defer=true;
+    for (auto k:std::string("WQVB KHLG WQVB ")) simulate(k,true,false);
+    host->drain();
+    CHECK(host->doc==L"中国你好中国你好");
+    type("WQ");
+    host->defer=true;
+    simulate('V',true,false);
+    simulate('B',true,false);
+    simulate(VK_SPACE,true,false);
+    OK(key->OnSetFocus(FALSE));
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    OK(key->OnSetFocus(TRUE));
+    host->drain();
+    CHECK(host->doc==L"中国你好中国你好");
+    type("KHLG ");
+    CHECK(host->doc==L"中国你好中国你好中国");
+    std::cout<<"PASS pending Escape, cancellation, ordered burst and focus recovery\n";
+    // While the leading letter or temporary mode is waiting for a grant,
+    // following digits and symbols must never overtake or cancel the burst.
+    host->setDocument(L"",0,0);
+    auto batch=[&](std::initializer_list<UINT> keys){
+        host->defer=true;
+        for (auto k:keys) simulate(k,true,false);
+        host->drain();
+    };
+    batch({VK_OEM_1,'A','B','0',VK_OEM_2,'X',VK_RETURN});
+    CHECK(host->doc==L"ab0/x");
+    batch({'W','Q','V','B',' ',' ','1','0',VK_OEM_PERIOD,'0','5',VK_OEM_2});
+    CHECK(host->doc==L"ab0/x你好 10.05、");
+    batch({VK_OEM_1,'1','2',VK_OEM_PERIOD,'0','3',VK_OEM_1});
+    CHECK(host->doc==L"ab0/x你好 10.05、壹拾贰元零叁分");
+    std::cout<<"PASS deferred temporary English, symbols, amount, literal space and decimals\n";
+    shiftTap();
+    batch({VK_OEM_1,'W','Q','V','B',' ','F','O','O','0',VK_OEM_2,'X',VK_OEM_1,'K','H','L','G',' ','Z'});
+    CHECK(host->doc.ends_with(L"你好foo0/x中国z"));
+    simulate('A',false);
+    shiftTap();
+    type("WQVB ");CHECK(host->doc.ends_with(L"中国z你好"));
+    std::cout<<"PASS deferred one-shot Chinese and return to English\n";
+    host->setDocument(L"",0,0);
+    type("WQVB KHLG"); simulate(VK_OEM_2);
+    CHECK(host->doc==L"你好中国、");
+    batch({'K','H','L','G',VK_OEM_2});
+    CHECK(host->doc==L"你好中国、中国、");
+    // A lock which never makes progress must not swallow all subsequent
+    // keyboard input. Retry once synchronously, then return it to the host.
+    host->setDocument(L"",0,0);
+    type("WQ");
+    host->defer=true;
+    simulate('V',true,false);
+    Sleep(1280);
+    auto expectPass=[&](UINT vk) {
+        BOOL used=TRUE;
+        OK(key->OnTestKeyDown(ctx.Get(),vk,0,&used));
+        if (used) OK(key->OnKeyDown(ctx.Get(),vk,0,&used));
+        CHECK(!used);
+        OK(key->OnTestKeyUp(ctx.Get(),vk,0,&used));
+        CHECK(!used);
+    };
+    expectPass('B');
+    CHECK(host->uiId==TF_INVALID_UIELEMENTID);
+    expectPass('W');
+    host->drain();
+    CHECK(host->doc.empty());
+    type("KHLG ");
+    CHECK(host->doc==L"中国");
+    host->defer=true;
+    for (int i=0;i<32;i++) simulate('W',true,false);
+    expectPass('W');
+    host->drain();
+    CHECK(host->doc==L"中国");
+    type("WQVB ");
+    CHECK(host->doc==L"中国你好");
+    // A busy layout must not republish candidates or create new UI lists.
+    ComPtr<ITfTextLayoutSink> layout;
+    OK(tip.As(&layout));
+    type("WQ");
+    auto updates=host->updates,shown=host->shown;
+    for (int i=0;i<250;i++) OK(layout->OnLayoutChange(ctx.Get(),TF_LC_CHANGE,nullptr));
+    host->drain();
+    CHECK(host->updates==updates && host->shown==shown);
+    type("VB ");
+    CHECK(host->doc==L"中国你好你好");
+    std::cout<<"PASS timeout, queue limit, resumption and layout storm\n";
+    CHECK(host->began==host->ended);
+    CHECK(host->shown==host->hidden);
+    OK(tip->Deactivate());
+    CHECK(!local->functions);
+    // Exercise the service-owned popup too, with actual Windows UI-element
+    // registration and synchronous + deferred layout notifications.
+    host->showPanel=true;
+    OK(tip->ActivateEx(local.Get(),tipId,0));
+    OK(key->OnSetFocus(TRUE));
+    host->setDocument(L"",0,0);
+    type("KHLG");
+    auto window=host->popup();
+    CHECK(window);
+    RECT initial{},moved{};
+    CHECK(GetWindowRect(window,&initial));
+    CHECK(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOACTIVATE);
+    auto dpi=GetDpiForWindow(window);
+    auto w=initial.right-initial.left, h=initial.bottom-initial.top;
+    std::cout<<"khlg "<<w<<"x"<<h<<" at "<<dpi<<" dpi\n";
+    CHECK(h>0 && h<=MulDiv(58,dpi,96) && w>0 && w<=MulDiv(218,dpi,96));
+    save(window,L"panel-1.bmp");
+    host->lineOffset=65;
+    host->defer=true;
+    auto reads=host->caretReads;
+    updates=host->updates;
+    for (int i=0;i<250;i++) OK(layout->OnLayoutChange(ctx.Get(),TF_LC_CHANGE,nullptr));
+    host->drain();
+    CHECK(host->updates==updates);
+    CHECK(host->caretReads==reads+1);
+    CHECK(GetWindowRect(window,&moved) && moved.top-initial.top==65);
+    type(" ");
+    CHECK(host->doc==L"中国" && !host->popup());
+    type("WQ");
+    CHECK(host->popup()==window);
+    host->defer=true;
+    simulate('V',true,false);
+    simulate(VK_ESCAPE,true,false);
+    CHECK(!host->popup());
+    host->drain();
+    CHECK(host->doc==L"中国");
+    type("WQVB ");
+    CHECK(host->doc==L"中国你好");
+    OK(key->OnSetFocus(FALSE));
+    CHECK(!IsWindow(window));
+    OK(key->OnSetFocus(TRUE));
+    type("WQVB");
+    window=host->popup();CHECK(window);
+    save(window,L"panel-2.bmp");
+    RECT r{};CHECK(GetClientRect(window,&r));
+    SendMessageW(window,WM_LBUTTONUP,0,MAKELPARAM(MulDiv(18,dpi,96),r.bottom-MulDiv(12,dpi,96)));
+    host->drain();
+    CHECK(host->doc==L"中国你好你好" && !host->popup());
+    type("W");window=host->popup();CHECK(window);
+    save(window,L"panel-3.bmp");
+    SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+    host->drain();
+    CHECK(host->popup()==window);
+    simulate(VK_ESCAPE);
+    OK(key->OnSetFocus(FALSE));
+    CHECK(!IsWindow(window));
+    // Cycle the real popup through a new focus, a deferred grant and a
+    // cancellation. A leak of one font or window per key grows rapidly.
+    host->drain();
+    const auto process=GetCurrentProcess();
+    const auto initialGdi=GetGuiResources(process,GR_GDIOBJECTS);
+    const auto initialUser=GetGuiResources(process,GR_USEROBJECTS);
+    auto started=GetTickCount64();
+    for (int iteration=0;iteration<100;iteration++) {
+        host->setDocument(L"",0,0);
+        OK(key->OnSetFocus(TRUE));
+        type("WQ");
+        auto hwnd=host->popup();
+        CHECK(hwnd && IsWindowVisible(hwnd));
+        host->defer=true;
+        for (auto k:std::string_view("VB KHLG ")) simulate(k,true,false);
+        if (iteration%3==0) {
+            simulate(VK_ESCAPE,true,false);
+            CHECK(!host->popup());
+        } else if (iteration%3==1) {
+            OK(key->OnSetFocus(FALSE));
+            CHECK(!IsWindow(hwnd));
+            OK(key->OnSetFocus(TRUE));
+        }
+        host->drain();
+        CHECK(host->doc==(iteration%3==2 ? L"你好中国" : L""));
+        type("WQVB ");
+        CHECK(host->doc==(iteration%3==2 ? L"你好中国你好" : L"你好"));
+        CHECK(!host->popup() && host->uiId==TF_INVALID_UIELEMENTID);
+        OK(key->OnSetFocus(FALSE));
+        host->drain();
+        CHECK(!IsWindow(hwnd) && host->began==host->ended && host->shown==host->hidden);
+    }
+    auto gdi=GetGuiResources(process,GR_GDIOBJECTS);
+    auto user=GetGuiResources(process,GR_USEROBJECTS);
+    std::cout<<"100 cycles in "<<GetTickCount64()-started<<" ms, GDI "<<initialGdi<<" -> "<<gdi
+             <<", USER "<<initialUser<<" -> "<<user<<"\n";
+    CHECK(gdi<=initialGdi+3 && user<=initialUser+3);
+    OK(tip->Deactivate());
+    CHECK(host->began==host->ended && host->shown==host->hidden);
+    std::cout<<"PASS native popup relocation, reuse and dismissal\n";
+    OK(tip->ActivateEx(thread.Get(),tipId,TF_TMF_SECUREMODE));
+    simulate('C',false);
+    OK(tip->Deactivate());
+    OK(events->UnadviseSink(cookie));
+    OK(thread->SetFocus(nullptr));
+    OK(document->Pop(TF_POPF_ALL));
+    ctx.Reset();
+    document.Reset();
+    OK(thread->Deactivate());
+    std::cout<<"TSF cycles: "<<host->began<<" compositions, "<<host->shown<<" UI lists\n";
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) try {
+    if (argc!=2) return 2;
+    OK(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
+    auto dll=LoadLibraryExW(argv[1],nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
+    CHECK(dll);
+    auto unload=reinterpret_cast<CanUnload>(reinterpret_cast<void*>(GetProcAddress(dll,"DllCanUnloadNow")));
+    CHECK(unload && unload()==S_OK);
+    test(dll);
+    CoUninitialize();
+    CHECK(unload()==S_OK);
+    FreeLibrary(dll);
+    std::cout<<"PASS "<<checks<<" Windows TSF integration checks\n";
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr<<"FAIL "<<e.what()<<"\n";
+    return 1;
+}

@@ -1,0 +1,19 @@
+[package]
+name = "modian-tsf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+modian-core.workspace = true
+modian-windows.workspace = true
+windows-core.workspace = true
+windows.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true

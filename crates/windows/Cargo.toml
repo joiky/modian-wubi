@@ -1,0 +1,10 @@
+[package]
+name = "modian-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+modian-core.workspace = true
+windows-sys.workspace = true
