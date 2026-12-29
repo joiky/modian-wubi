@@ -1,6 +1,6 @@
 # 跨平台接入计划
 
-第一阶段以 Windows 11 x64 上的 64 位和 32 位应用为目标。macOS、Linux 暂未提供可安装版本。
+第一阶段以 Windows 11 x64 上的 64 位和 32 位应用为目标。macOS 提供实验性输入法，Linux 暂未提供可安装版本。
 
 ## 输入核心与系统分工
 
@@ -18,9 +18,24 @@
 
 用 TSF 的 COM 文本服务处理按键、编辑会话和组合范围。64 位、32 位 DLL 分别注册。设置独立运行，输入服务不加载设置界面。重点覆盖同步拒绝、延迟许可、Esc 取消、跨应用焦点、光标布局变化、任务栏入口、全半角和斜杠标点。
 
-## macOS 后续工作
+## macOS 原生输入法
 
-用 InputMethodKit 适配每个客户端会话。将系统按键转为核心事件，以 marked text 展示预编辑串，确认时提交字符串。区分 Rust 字节位置与 Cocoa 的 UTF-16 范围。保留系统候选面板和自绘面板的接入边界。在 Apple 芯片和 Intel Mac 上验证输入源启用、签名、公证、沙箱输入框与中英切换，再发布应用包。
+在 Mac 上安装 Xcode 命令行工具和 Rust 稳定版（至少 1.89），在仓库根目录运行：
+
+```sh
+cargo test --locked --release -p modian-core -p modian-macos
+./tools/macos.sh install
+```
+
+脚本为当前架构构建并在本机临时签名，生成 `dist/ModianWubi-macOS.zip`。不带 install 时只构建。安装位置为 `~/Library/Input Methods/ModianWubi.app`，已有同名应用时停止。未使用 Developer ID 签名或公证。
+
+安装后按系统提示确认添加。打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑」，检查列表中是否有「墨点五笔」。若缺失，点击「添加」，搜索「墨点五笔」并添加。若仍找不到，请注销并重新登录后再检查。
+
+在菜单栏输入法菜单选择「墨点五笔」。在空白文本框输入 `wqvb`、空格、`khlg`、空格，正文应为「你好中国」。数字键选词，方向键移动，Page Up / Page Down 翻页，Esc 取消。默认极点 86 混输，也可以在输入法菜单选择五笔 98 混输或拼音。使用系统输入源切换英文。
+
+`crates/macos` 通过 InputMethodKit 对接 Rust 核心。每个控制器持有独立会话，客户端写入后确认新状态。预编辑使用 NSString 的 UTF-16 长度。候选窗只支持键盘选词。此版本未移植 Windows 设置中心、皮肤管理、个人词库持久化或单按 Shift 切换。已在 Intel Mac 的原生文本框验证默认方案，Apple 芯片及其他客户端仍需验证。
+
+卸载时先切换到 ABC，在上述输入法列表中选中墨点五笔并点击「移除」。在访达按 Command + Shift + G，输入 `~/Library/Input Methods/`，将 ModianWubi.app 移到废纸篓，注销并重新登录。
 
 ## Linux 后续工作
 

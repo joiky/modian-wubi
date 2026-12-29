@@ -2,7 +2,7 @@
 
 墨点五笔是为 Windows 11 开发的开源中文输入法，默认使用极点 86 码表，支持五笔 98、五笔拼音混输和纯拼音。输入核心、Windows 文本服务、候选窗、设置和安装程序使用 Rust 编写。输入和词库查询都在本机完成。
 
-**2.0.6** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。当前没有这两个系统或 Windows ARM64 的安装包。
+**2.0.6** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。macOS 已提供[实验性原生输入法](docs/platforms.md#macos-原生输入法)，可从源码构建。Linux 和 Windows ARM64 暂无安装包。
 
 [设置与操作](docs/settings.md) · [皮肤预览](docs/settings.md#皮肤与外观) · [性能对比](docs/performance.md) · [架构与数据来源](docs/design.md) · [本机验证](docs/validation.md) · [开源许可](LICENSE)
 
