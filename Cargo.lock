@@ -1565,7 +1565,19 @@ dependencies = [
 name = "modian-macos"
 version = "2.0.6"
 dependencies = [
+ "cc",
+ "libc",
  "modian-core",
+ "modian-profile",
+]
+
+[[package]]
+name = "modian-profile"
+version = "2.0.6"
+dependencies = [
+ "libc",
+ "modian-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1574,10 +1586,14 @@ version = "2.0.6"
 dependencies = [
  "eframe",
  "embed-resource",
+ "encoding_rs",
  "flate2",
+ "libc",
  "modian-core",
+ "modian-macos",
  "modian-windows",
  "sha2",
+ "ttf-parser",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
@@ -1599,6 +1615,7 @@ name = "modian-windows"
 version = "2.0.6"
 dependencies = [
  "modian-core",
+ "modian-profile",
  "windows-sys 0.61.2",
 ]
 

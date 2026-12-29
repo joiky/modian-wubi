@@ -50,7 +50,7 @@ fn mode(ui: &mut Ui, o: &mut Options) {
     });
 }
 
-/// The same affordances are used on the panel page and the clickable trial list.
+/// A compact thumbnail inside the skin grid.
 pub fn candidate(
     ui: &mut Ui,
     o: &Options,
@@ -135,65 +135,39 @@ pub fn candidate(
 }
 
 pub fn preview(ui: &mut Ui, o: &Options) -> bool {
+    let style = skin(o.skin);
+    let palette = skin_palette(o.skin, dark());
     let mut gallery = false;
-    card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.add_space(6.);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(115.);
-                ui.label(title("候选预览", 14.));
-                ui.label(note(format!(
-                    "{} px  ·  {}",
-                    o.font_size,
-                    if o.compact { "紧凑" } else { "标准" }
-                )));
-                gallery = ui.link(format!("{}  ›", skin(o.skin).name)).clicked();
-            });
-            let available = ui.available_width();
-            let pad = if o.compact { 4 } else { 8 };
-            Frame::new()
-                .fill(paper())
-                .stroke(Stroke::new(1_f32, hair()))
-                .corner_radius(skin(o.skin).radius)
-                .inner_margin(pad)
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(2., 2.);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("khlg")
-                                    .monospace()
-                                    .size(o.font_size as f32 - 1.)
-                                    .color(accent()),
-                            );
-                            ui.label(note("    五笔"));
-                        });
-                        let words = ["中国", "跨国", "跑车"];
-                        let row_width = (o.font_size as f32
-                            * (if o.show_number { 3.3 } else { 2.1 })
-                            + 2. * (pad as f32 + 2.))
-                            * words.len() as f32;
-                        let layout = if o.vertical || available < row_width + 2. * pad as f32 {
-                            Layout::top_down(Align::Min)
-                        } else {
-                            Layout::left_to_right(Align::Center)
-                        };
-                        ui.with_layout(layout, |ui| {
-                            for (i, word) in words.iter().enumerate() {
-                                let text = if o.show_number {
-                                    format!("{} {word}", i + 1)
-                                } else {
-                                    word.to_string()
-                                };
-                                candidate(ui, o, &text, i == 0, o.font_size as f32, false);
-                            }
-                        });
-                    });
+    let mut edge = 0.;
+    let result = Frame::new()
+        .fill(soft())
+        .corner_radius(14)
+        .inner_margin(Margin::symmetric(18, 16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(111., 56.), Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.label(title(style.name, 17.));
+                    gallery = ui
+                        .add(
+                            Button::new(RichText::new("更换皮肤  ›").color(accent()).size(13.))
+                                .fill(paper())
+                                .stroke(Stroke::NONE)
+                                .corner_radius(7)
+                                .min_size(vec2(87., 26.)),
+                        )
+                        .clicked();
                 });
+                let preview = ui.scope(|ui| crate::candidates::example(ui, o));
+                edge = preview.response.rect.right();
+            });
         });
-        ui.add_space(6.);
-    });
+    let r = result.response.rect.shrink(2.);
+    if r.right() - edge > 86. {
+        let art_box = Rect::from_min_max(pos2(edge + 14., r.top()), r.max);
+        art::paint(&ui.painter_at(art_box), art_box, style.motif, palette);
+    }
     gallery
 }
 
@@ -476,9 +450,11 @@ impl App {
             });
         }
         navigate(ui, o, columns, &tiles);
-        ui.label(note(
-            "选中皮肤后，可按方向键预览。按 Ctrl + S 保存，或点「撤销更改」还原草稿。",
-        ));
+        ui.label(note(if cfg!(windows) {
+            "选中皮肤后，可按方向键预览。按 Ctrl + S 保存，或点「撤销更改」还原草稿。"
+        } else {
+            "用方向键预览皮肤，按 Command + S 保存，或点「撤销更改」还原草稿。"
+        }));
         if jump {
             self.go(Page::Panel);
         }

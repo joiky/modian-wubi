@@ -29,6 +29,8 @@ impl Page {
             2 => Words,
             3 => Trial,
             4 => Help,
+            5 => Skins,
+            6 => Panel,
             _ => Main,
         }
     }
@@ -67,7 +69,7 @@ impl Page {
     }
     pub fn intro(self) -> &'static str {
         match self {
-            Main => "选择输入方案，调整中英文切换和标点习惯。",
+            Main => "选择输入方案和候选排列，随时试打当前设置。",
             Skins => "点击皮肤即时预览，保存后应用到候选窗和状态栏。",
             Commit => "控制什么时候显示候选、确认编码或继续输入。",
             Keys => "自定义引导键、选重键、翻页与临时输入方式。",
@@ -77,7 +79,7 @@ impl Page {
             Symbols => "Shift + Esc 循环打开符号表。按序号选取，Esc 退出。",
             Lexicon => "选择五笔码表，设置联想、造词和调序方式。",
             Words => "管理个人词条，查看五笔编码与本机学习记录。",
-            Quick => "为 a 到 z 设置常用文本。输入引导键和字母，按空格确认。",
+            Quick => "为 a 到 z 设置常用文本。输入引导键和字母即可上屏。",
             Schemes => "切换预设、导出设置或备份个人词库。",
             Trial => "直接使用当前草稿试打。这里的输入和调序不会写入个人词库。",
             Help => "查看当前按键、安装状态和许可说明。",
@@ -224,7 +226,7 @@ impl App {
         self.message.clear();
         self.error = false;
         self.license = None;
-        if page == Trial {
+        if page != Trial {
             self.reset_trial()
         }
     }
@@ -256,7 +258,11 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         ui.label(title("墨点五笔", 17.));
-                        ui.label(note(format!("Windows  ·  {}", modian_windows::VERSION)));
+                        ui.label(note(format!(
+                            "{}  ·  {}",
+                            if cfg!(windows) { "Windows" } else { "macOS" },
+                            crate::host::VERSION
+                        )));
                     });
                 });
                 ui.add_space(if small { 10. } else { 15. });
@@ -266,9 +272,16 @@ impl App {
                         TextEdit::singleline(&mut self.search)
                             .desired_width(140.)
                             .margin(Margin::symmetric(10, 6))
-                            .hint_text(note("搜索设置   Ctrl + F")),
+                            .hint_text(note(if cfg!(windows) {
+                                "搜索设置   Ctrl + F"
+                            } else {
+                                "搜索设置    ⌘ F"
+                            })),
                     );
-                    if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+                    if ctx.input_mut(|i| {
+                        i.consume_key(Modifiers::COMMAND, Key::F)
+                            || i.consume_key(Modifiers::CTRL, Key::F)
+                    }) {
                         edit.request_focus()
                     }
                     if edit.changed() {

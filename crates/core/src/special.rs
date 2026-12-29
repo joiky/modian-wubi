@@ -200,7 +200,7 @@ impl Engine {
                 } else {
                     self.candidates
                         .get(self.selected)
-                        .map(|c| c.text.clone())
+                        .map(|c| c.text.to_string())
                         .unwrap_or_default()
                 };
                 if !word.is_empty() {

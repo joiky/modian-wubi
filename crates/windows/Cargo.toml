@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 modian-core.workspace = true
+modian-profile.workspace = true
 windows-sys.workspace = true

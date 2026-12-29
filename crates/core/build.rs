@@ -1,5 +1,8 @@
 // Compile the vendored, plain-text Rime tables offline. This build script
 // consumes only tab-separated data and never interprets YAML tags or scripts.
+#[path = "src/prefix.rs"]
+mod prefix;
+
 use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, collections::HashMap, fs, path::PathBuf};
 #[derive(Debug)]
@@ -132,11 +135,11 @@ fn compile(name: &str, stem: &str, sha: &str, min: usize) {
             off
         })
     };
-    // MDUTF803: 24-byte header, 12-byte rows, reverse row IDs, optional
-    // first-character offsets, completion shortlists, then a UTF-8 pool.
+    // MDUTF804: 24-byte header, 12-byte rows, reverse row IDs, optional
+    // first-character offsets, forward ranges, shortlists and the UTF-8 pool.
     // All sections are immutable and require no startup parsing or copying.
     let lists = shortlists(&rows, shape);
-    let mut out = b"MDUTF803".to_vec();
+    let mut out = b"MDUTF804".to_vec();
     push(&mut out, rows.len());
     push(&mut out, reverse.len());
     push(&mut out, lists.len());
@@ -168,6 +171,18 @@ fn compile(name: &str, stem: &str, sha: &str, min: usize) {
             push(&mut out, start);
         }
     }
+    let mut counts = [0; prefix::COUNT];
+    for row in &rows {
+        counts[prefix::slot(row.key.as_bytes()).expect("lowercase code")] += 1;
+    }
+    let start = out.len();
+    let mut total = 0;
+    for count in counts {
+        push(&mut out, total);
+        total += count;
+    }
+    push(&mut out, total);
+    assert_eq!(out.len() - start, prefix::BYTES);
     out.extend_from_slice(&lists);
     let pool_start = u32::try_from(out.len()).expect("table too large");
     out[20..24].copy_from_slice(&pool_start.to_le_bytes());
@@ -176,6 +191,7 @@ fn compile(name: &str, stem: &str, sha: &str, min: usize) {
     fs::write(dest, out).unwrap();
 }
 fn main() {
+    println!("cargo:rerun-if-changed=src/prefix.rs");
     compile(
         "wubi86_jidian.dict.yaml",
         "wubi86",

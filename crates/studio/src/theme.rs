@@ -5,7 +5,11 @@ use modian_core::{
     Options,
     appearance::{self, Palette, SKINS},
 };
-use std::{cell::Cell, fs, sync::Arc};
+use std::cell::Cell;
+#[cfg(windows)]
+use std::fs;
+#[cfg(windows)]
+use std::sync::Arc;
 
 // Studio owns a single viewport on the UI thread. Drawing helpers access just
 // the resolved palette, never the profile or Windows registry.
@@ -59,39 +63,45 @@ pub fn title(label: impl Into<String>, size: f32) -> RichText {
     RichText::new(label).family(bold()).size(size).color(ink())
 }
 pub fn note(label: impl Into<String>) -> RichText {
-    RichText::new(label).size(12.5).color(muted())
+    RichText::new(label).size(13.).color(muted())
 }
 pub fn normal(label: impl Into<String>) -> RichText {
     RichText::new(label).size(14.).color(ink())
 }
 pub fn fonts(ctx: &Context) -> Result<(), String> {
     let mut fonts = FontDefinitions::default();
-    let folder = platform::windows_dir()?.join("Fonts");
-    let face = |files: &[&str]| {
-        files
-            .iter()
-            .find_map(|p| fs::read(folder.join(p)).ok())
-            .map(FontData::from_owned)
-            .map(Arc::new)
+    #[cfg(windows)]
+    let (cn, strong) = {
+        let folder = platform::windows_dir()?.join("Fonts");
+        let face = |files: &[&str]| {
+            files
+                .iter()
+                .find_map(|p| fs::read(folder.join(p)).ok())
+                .map(FontData::from_owned)
+                .map(Arc::new)
+        };
+        let cn = face(&["msyh.ttc", "msyh.ttf", "simsun.ttc", "msjh.ttc", "Deng.ttf"])
+            .ok_or("请先安装 Windows 的简体中文字体或语言包。")?;
+        let strong =
+            face(&["msyhbd.ttc", "msyhbd.ttf", "msjhbd.ttc", "Dengb.ttf"]).unwrap_or(cn.clone());
+        (cn, strong)
     };
-    let cn = face(&["msyh.ttc", "msyh.ttf", "simsun.ttc", "msjh.ttc", "Deng.ttf"])
-        .ok_or("请先安装 Windows 的简体中文字体或语言包。")?;
-    let strong =
-        face(&["msyhbd.ttc", "msyhbd.ttf", "msjhbd.ttc", "Dengb.ttf"]).unwrap_or(cn.clone());
-    fonts.font_data.insert("YaHei".into(), cn);
-    fonts.font_data.insert("YaHei Strong".into(), strong);
+    #[cfg(target_os = "macos")]
+    let (cn, strong) = platform::chinese_fonts()?;
+    fonts.font_data.insert("Chinese".into(), cn);
+    fonts.font_data.insert("Chinese Strong".into(), strong);
     fonts
         .families
         .entry(FontFamily::Proportional)
         .or_default()
-        .insert(0, "YaHei".into());
+        .insert(0, "Chinese".into());
     fonts
         .families
         .entry(FontFamily::Monospace)
         .or_default()
-        .push("YaHei".into());
+        .push("Chinese".into());
     let mut group = fonts.families[&FontFamily::Proportional].clone();
-    group.insert(0, "YaHei Strong".into());
+    group.insert(0, "Chinese Strong".into());
     fonts.families.insert(bold(), group);
     ctx.set_fonts(fonts);
     // A new egui Context needs its own visuals, even if this thread last
@@ -189,12 +199,12 @@ pub fn card() -> Frame {
     Frame::new()
         .fill(paper())
         .stroke(Stroke::new(1_f32, hair()))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(16, 5))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(17, 7))
 }
 pub fn section(ui: &mut Ui, name: &str) {
     ui.add_space(6.);
-    ui.label(title(name, 14.5));
+    ui.label(title(name, 15.));
     ui.add_space(1.);
 }
 pub fn hairline(ui: &mut Ui) {
@@ -210,14 +220,14 @@ pub fn row(
     control: impl FnOnce(&mut Ui),
 ) {
     let w = ui.available_width();
-    let h = if description.is_empty() { 34. } else { 43. };
+    let h = if description.is_empty() { 36. } else { 48. };
     ui.allocate_ui_with_layout(vec2(w, h), Layout::left_to_right(Align::Center), |ui| {
         let left = (w - space - ui.spacing().item_spacing.x).max(105.);
         ui.allocate_ui_with_layout(
             vec2(left, if description.is_empty() { 18. } else { 37. }),
             Layout::top_down(Align::Min),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 1.;
+                ui.spacing_mut().item_spacing.y = 2.;
                 ui.set_width(left);
                 ui.label(normal(heading));
                 if !description.is_empty() {

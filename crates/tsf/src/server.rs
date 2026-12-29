@@ -26,6 +26,10 @@ impl IClassFactory_Impl for Factory_Impl {
             unsafe { instance.query(iid, out).ok() }
         })
     }
+    #[allow(
+        deprecated,
+        reason = "AtomicUsize::try_update is unavailable on Rust 1.89"
+    )]
     fn LockServer(&self, lock: BOOL) -> Result<()> {
         if lock.as_bool() {
             LOCKS.fetch_add(1, Ordering::Release);

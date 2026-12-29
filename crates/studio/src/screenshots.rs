@@ -13,6 +13,12 @@ use std::{fs, path::PathBuf};
 // The OpenGL driver needs the interactive display's pixel formats. Keep
 // the gallery window composed for frame capture but invisible to the user.
 // The runner creates it hidden and applies this before the very first paint.
+#[cfg(target_os = "macos")]
+pub fn hide_gallery(_: &Context) -> Result<(), String> {
+    crate::platform::hide_gallery();
+    Ok(())
+}
+#[cfg(windows)]
 pub fn hide_gallery(ctx: &Context) -> Result<(), String> {
     use windows_sys::Win32::{Graphics::Dwm::*, UI::WindowsAndMessaging::*};
     crate::platform::bind(ctx);
@@ -125,7 +131,7 @@ impl Screens {
             if self.index < NORMAL {
                 app.go(PAGES[self.index % PAGES.len()]);
                 if app.page == crate::pages::Page::Trial {
-                    app.trial.demo()
+                    app.trial_mut().demo()
                 }
             } else if self.index < SHOTS {
                 if self.index == NORMAL {
@@ -142,7 +148,7 @@ impl Screens {
                     app.go([Page::Main, Page::Trial, Page::Marks, Page::Panel]
                         [self.index - (VERTICAL - 4)]);
                     if app.page == Page::Trial {
-                        app.trial.demo()
+                        app.trial_mut().demo()
                     }
                 } else {
                     let index = self.index - VERTICAL;
@@ -157,7 +163,7 @@ impl Screens {
                     o.compact = index != 3;
                     app.go([Page::Panel, Page::Trial, Page::Skins, Page::Panel][index]);
                     if app.page == Page::Trial {
-                        app.trial.demo()
+                        app.trial_mut().demo()
                     }
                 }
             } else {

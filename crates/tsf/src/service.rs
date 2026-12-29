@@ -254,6 +254,8 @@ impl State {
             Command::Settings => launch(host::Page::Settings),
             Command::Dictionary => launch(host::Page::Dictionary),
             Command::Trial => launch(host::Page::Trial),
+            Command::Skins => launch(host::Page::Skins),
+            Command::PanelSettings => launch(host::Page::PanelSettings),
             Command::Toggle => {
                 let context = self.context.borrow().clone();
                 let composing = self.engine.borrow().composing() || self.pending();
@@ -293,14 +295,8 @@ impl State {
             }
             _ => {
                 let mut o = self.engine.borrow().options().clone();
-                match c {
-                    Command::Scheme => o.mode = if o.mode == 1 { 0 } else { 1 },
-                    Command::Script => o.traditional = !o.traditional,
-                    Command::Width => o.full_width = !o.full_width,
-                    Command::Marks => o.punctuation = !o.punctuation,
-                    Command::Single => o.single_only = !o.single_only,
-                    Command::Floating => o.status_bar = usize::from(o.status_bar == 0),
-                    _ => return Err(E_INVALIDARG.into()),
+                if !c.change(&mut o) {
+                    return Err(E_INVALIDARG.into());
                 }
                 self.abandon(true);
                 self.engine_mut().configure(o);
@@ -465,14 +461,7 @@ impl State {
         let flip = c == Command::FinishSwitch;
         let mut key = match c {
             Command::Input(k) => k,
-            Command::FinishSwitch if next.options().shift_action == 2 => Key::Escape,
-            Command::FinishSwitch if next.stage() == Stage::English => Key::Enter,
-            Command::FinishSwitch
-                if next.options().shift_action == 1 && !next.list().is_empty() =>
-            {
-                Key::Choose(next.selected())
-            }
-            Command::FinishSwitch => Key::Raw,
+            Command::FinishSwitch => next.finish_switch(),
             _ => return Ok(false),
         };
         // OnTestKeyDown may be repeated or skipped. Resolve the mark only
@@ -556,17 +545,7 @@ impl State {
             }
         }
         let o = next.options();
-        if key.printable().is_some() && next.stage() == Stage::Normal {
-            let invalid = next.list().is_empty()
-                && next.composing()
-                && next.code() != "z"
-                && !next.awaiting_pinyin();
-            let many = next
-                .list()
-                .get(1)
-                .is_some_and(|item| item.source != Source::Completion);
-            warn |= o.alert_empty && invalid || o.alert_many && many || o.key_sound;
-        }
+        warn |= next.alert(key);
         if warn {
             unsafe {
                 windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(

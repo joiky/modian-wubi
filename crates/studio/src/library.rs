@@ -1,3 +1,4 @@
+use crate::host::{VERSION, store};
 use crate::{
     App,
     config::{self, Data},
@@ -9,7 +10,6 @@ use crate::{
 };
 use eframe::egui::*;
 use modian_core::{MAX_ENTRIES, Options, PROFILE_LIMIT, Table, valid_entry};
-use modian_windows::{VERSION, store};
 use std::fmt::Write;
 
 #[derive(Default)]
@@ -597,6 +597,7 @@ impl App {
             }
         });
     }
+    #[cfg(windows)]
     pub fn change_setup(&mut self, remove: bool) {
         match setup::change(remove) {
             Ok(true) => {
@@ -642,6 +643,13 @@ impl App {
         section(ui, "系统组件");
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            #[cfg(target_os = "macos")]
+            let state = match self.system {
+                Status::Installed => "macOS 输入源已启用",
+                Status::Disabled => "已安装，请在系统设置的键盘页面添加墨点五笔",
+                Status::New => "尚未注册输入源",
+            };
+            #[cfg(windows)]
             let state = match self.system {
                 Status::New => "未安装".into(),
                 Status::Upgrade(v) => format!("已安装 {v}，可升级"),
@@ -653,6 +661,21 @@ impl App {
             ui.label(title(format!("墨点五笔   {VERSION}"), 16.));
             ui.label(note(state));
             ui.horizontal_wrapped(|ui| {
+                #[cfg(target_os = "macos")]
+                {
+                    if ui.button("键盘设置").clicked() {
+                        platform::keyboard();
+                    }
+                    if ui.button("打开设置目录").clicked()
+                        && let Err(e) = platform::reveal(&self.repo.root)
+                    {
+                        self.warn(e);
+                    }
+                    if ui.button("刷新状态").clicked() {
+                        self.system = setup::status();
+                    }
+                }
+                #[cfg(windows)]
                 if setup::PACKAGED {
                     let installed = matches!(self.system, Status::Installed | Status::Incomplete);
                     let label = if installed {
@@ -687,6 +710,8 @@ impl App {
             });
             ui.add_space(6.);
         });
+        #[cfg(target_os="macos")]
+        ui.label(note("卸载时先切换到 ABC，在系统设置 → 键盘 → 输入法 → 编辑中移除墨点五笔，再将 ~/Library/Input Methods/ModianWubi.app 移到废纸篓。"));
         section(ui, "当前快捷键");
         let o = &self.repo.draft.options;
         let temp = if o.temp_key == 0 {
@@ -696,18 +721,31 @@ impl App {
         };
         let rows = [
             (
-                "Win + 空格".to_string(),
+                if cfg!(windows) {
+                    "Win + 空格"
+                } else {
+                    "菜单栏输入法"
+                }
+                .to_string(),
                 "升级后切到其他输入法，再切回墨点五笔即可使用新版。",
             ),
             (
                 chord(o.key_settings),
-                "右击任务栏「中 / A」进入设置。若显示菜单，选择「输入法设置」。",
+                if cfg!(windows) {
+                    "右击任务栏「中 / A」进入设置。若显示菜单，选择「输入法设置」。"
+                } else {
+                    "从菜单栏选择「输入法设置」，也可右击候选窗打开。"
+                },
             ),
             (
                 if o.shift_switch {
                     "Shift"
                 } else {
-                    "左键中 / A"
+                    if cfg!(windows) {
+                        "左键中 / A"
+                    } else {
+                        "菜单栏输入法"
+                    }
                 }
                 .into(),
                 "切换中英文。按住 Shift 输入其他按键时不会切换。",

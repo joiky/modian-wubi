@@ -304,13 +304,17 @@ pub fn skin_palette(index: usize, dark: bool) -> Palette {
 
 /// An explicit highlight colour overrides the skin. A zero value tracks it.
 pub fn palette(o: &Options, dark: bool) -> Palette {
-    let mut p = skin_palette(o.skin, dark);
+    palette_for(o.skin, o.accent, dark)
+}
+
+pub fn palette_for(skin: usize, accent: usize, dark: bool) -> Palette {
+    let mut p = skin_palette(skin, dark);
     let overrides = if dark {
         [0x96C6FF, 0xFFA89A, 0xD5BBFF, 0xFFD18B, 0xD5DEE5]
     } else {
         [0x1B56AC, 0x9B322F, 0x63409F, 0x7C4B06, 0x2D353B]
     };
-    if let Some(&c) = overrides.get(o.accent.wrapping_sub(1)) {
+    if let Some(&c) = overrides.get(accent.wrapping_sub(1)) {
         p.accent = c;
         p.on_accent = if dark { 0x14212B } else { 0xFFFFFF };
     }

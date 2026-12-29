@@ -63,6 +63,10 @@ fn measure(name: &str, mut engine: Engine, input: &str, rounds: usize, snapshot:
             }
         }
     }
+    report(name, samples, trace);
+}
+
+fn report(name: &str, mut samples: Vec<u64>, trace: DefaultHasher) {
     samples.sort_unstable();
     let us = |ns: u64| ns as f64 / 1_000.0;
     let pct = |p: usize| us(samples[(samples.len() * p).div_ceil(100) - 1]);
@@ -77,6 +81,30 @@ fn measure(name: &str, mut engine: Engine, input: &str, rounds: usize, snapshot:
     );
 }
 
+// No previous result can be reused. Each of the 1,250 distinct codes starts
+// with a new session. Time only the four letter keys. Tables remain mapped.
+fn fresh(name: &str, options: Options) {
+    let mut samples = Vec::with_capacity(5000);
+    let mut trace = DefaultHasher::new();
+    for i in 0..1250 {
+        let mut engine = Engine::new(options.clone(), Services::default());
+        for key in code((i * 191_387) % 25usize.pow(4)).chars().map(Key::from) {
+            let start = Instant::now();
+            let result = black_box(engine.feed(black_box(key)));
+            black_box(engine.list());
+            samples.push(start.elapsed().as_nanos() as u64);
+            result.hash(&mut trace);
+            engine.code().hash(&mut trace);
+            engine.selected().hash(&mut trace);
+            (engine.stage() as u8).hash(&mut trace);
+            for item in engine.list() {
+                (&item.text, &item.hint, item.source as u8).hash(&mut trace);
+            }
+        }
+    }
+    report(name, samples, trace);
+}
+
 fn main() {
     let rounds = std::env::args()
         .nth(1)
@@ -85,7 +113,9 @@ fn main() {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/wubi86.bin")).len()
         + include_bytes!(concat!(env!("OUT_DIR"), "/wubi98.bin")).len()
         + include_bytes!(concat!(env!("OUT_DIR"), "/pinyin.bin")).len();
-    println!("Embedded tables: {bytes} bytes; {rounds} rounds + 16 warmup; microseconds/key");
+    println!(
+        "Embedded tables: {bytes} bytes; {rounds} rounds + 16 warmup (fresh: 1250 new sessions); microseconds/key"
+    );
     println!(
         "{:<23} {:>8} {:>9} {:>9} {:>9} {:>9}  trace",
         "scenario", "keys", "mean", "p50", "p95", "p99"
@@ -108,6 +138,8 @@ fn main() {
                 snapshot,
             );
         };
+        fresh(&format!("{scheme}/fresh-wubi"), make(1));
+        fresh(&format!("{scheme}/fresh-mixed"), make(0));
         run("wubi", 1, sentence, false);
         run("mixed", 0, "wqvb,zhongguo.k l nihao shurufa ", false);
         run(

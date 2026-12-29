@@ -143,11 +143,14 @@ fn vertical_preview_stacks_complete_words() {
             o.show_number = numbered;
             h.paint(vec![]);
             h.paint(vec![]);
-            let labels = if numbered {
-                ["1 中国", "2 跨国", "3 跑车"]
-            } else {
-                ["中国", "跨国", "跑车"]
-            };
+            let labels = ["中国", "跨国", "跑车"];
+            if numbered {
+                let num = candidate_rects(&h.output, &["1", "2", "3"]);
+                let words = candidate_rects(&h.output, &labels);
+                for (n, w) in num.iter().zip(words.iter()) {
+                    assert!(n.right() < w.left() && (n.center().y - w.center().y).abs() < 2.);
+                }
+            }
             let rects = candidate_rects(&h.output, &labels);
             for pair in rects.windows(2) {
                 assert!(pair[0].bottom() <= pair[1].top());
@@ -159,7 +162,7 @@ fn vertical_preview_stacks_complete_words() {
         o.compact = true;
         o.vertical = false;
         h.paint(vec![]);
-        let rects = candidate_rects(&h.output, &["1 中国", "2 跨国", "3 跑车"]);
+        let rects = candidate_rects(&h.output, &["中国", "跨国", "跑车"]);
         for pair in rects.windows(2) {
             assert!(pair[0].right() <= pair[1].left());
             assert!((pair[0].top() - pair[1].top()).abs() < 1.);
@@ -178,7 +181,7 @@ fn vertical_trial_keeps_words_horizontal_and_clickable() {
     h.click("输入试打");
     h.paint(vec![Event::Text("khlg".into())]);
     h.paint(vec![]);
-    let rects = candidate_rects(&h.output, &["1  中国", "2  跨国", "3  跑车"]);
+    let rects = candidate_rects(&h.output, &["中国", "跨国", "跑车"]);
     for pair in rects.windows(2) {
         assert!(pair[0].bottom() <= pair[1].top());
         assert!((pair[0].left() - pair[1].left()).abs() < 1.);
@@ -281,6 +284,7 @@ fn gallery_click_navigation_undo_save_and_reload() {
     assert_eq!(h.app.page, Page::Panel);
 }
 
+#[cfg(windows)]
 #[test]
 fn settings_request_restores_minimized_and_hidden_windows() {
     // Use a fresh UI thread with an isolated Win32 desktop. This exercises the
@@ -336,7 +340,10 @@ fn settings_request_restores_minimized_and_hidden_windows() {
         SendMessageW(hwnd, message, 0, 0);
         assert_ne!(IsIconic(hwnd), 0);
         assert_eq!(platform::pending(), 0);
-        for page in [1, 2, 3, 4] {
+        SendMessageW(hwnd, message, 7, 0);
+        assert_eq!(platform::pending(), 0);
+        assert_ne!(IsIconic(hwnd), 0);
+        for page in 1..=6 {
             SendMessageW(hwnd, message, page, 0);
             assert_ne!(IsWindowVisible(hwnd), 0);
             assert_eq!(IsIconic(hwnd), 0);
@@ -444,4 +451,154 @@ fn search_toggle_and_scheme_changes_survive_reopening() {
     reopened.click("浏览全部皮肤  ›");
     assert_eq!(reopened.app.page, Page::Skins);
     assert!(reopened.app.search.is_empty());
+}
+
+// The two hosts render this same navigation and edit the same draft. Saving
+// should work with the local Command key even when the user only uses a mouse.
+#[test]
+fn settings_roundtrip_across_pages() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(960., 736.));
+    for page in crate::pages::PAGES {
+        h.click(page.label());
+        assert_eq!(h.app.page, page);
+    }
+    h.click("常用设置");
+    h.app.repo.draft.options.auto_rank = true;
+    h.app.repo.draft.options.quick.insert('a', "墨点".into());
+    h.app
+        .repo
+        .draft
+        .options
+        .user
+        .push(("aa".into(), "试验词".into()));
+    let mut modifiers = Modifiers::COMMAND;
+    if cfg!(target_os = "macos") {
+        modifiers.mac_cmd = true
+    } else {
+        modifiers.ctrl = true
+    };
+    h.key(Key::S, modifiers);
+    assert!(!h.app.repo.dirty(), "{}", h.app.message);
+    let fresh = Repository::open(dir.clone());
+    assert_eq!(fresh.saved, h.app.repo.draft);
+    assert!(!fresh.saved.options.vertical);
+}
+
+#[test]
+fn home_controls_and_candidate_preview_track_draft() {
+    for size in [vec2(960., 736.), vec2(770., 540.)] {
+        let dir = test_dir();
+        let mut h = Harness::new(&dir, size);
+        h.position("横向");
+        h.click("五笔 98");
+        assert_eq!(h.app.repo.draft.options.table, 1);
+        h.click("纵向");
+        assert!(h.app.repo.draft.options.vertical);
+        h.click("横向");
+        assert!(!h.app.repo.draft.options.vertical);
+        h.click("纯拼音");
+        assert_eq!(h.app.repo.draft.options.mode, 2);
+        h.position("nihao");
+        h.click("撤销更改");
+        h.position("khlg");
+        assert!(!h.app.repo.dirty());
+    }
+}
+#[test]
+fn trial_anchors_choices_directly_below_code_and_backspace_only_edits_preedit() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(960., 736.));
+    h.click("输入试打");
+    h.paint(vec![Event::Text("wqvb khlg".into())]);
+    h.paint(vec![]);
+    let code = h.position("khlg");
+    let word = h
+        .output
+        .shapes
+        .iter()
+        .find_map(|s| {
+            if let Shape::Text(t) = &s.shape
+                && t.galley.text().ends_with("中国")
+            {
+                return Some(t.pos + t.galley.rect.center().to_vec2());
+            }
+            None
+        })
+        .unwrap();
+    assert!((16.0..=50.0).contains(&(word.y - code.y)));
+    for code in ["khl", "kh", "k"] {
+        h.key(Key::Backspace, Modifiers::NONE);
+        h.position("你好");
+        h.position(code);
+    }
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.position("你好");
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.position("你");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_font_field_and_presets_keep_local_defaults() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(770., 540.));
+    assert_eq!(
+        h.app.repo.draft.options.key_settings,
+        crate::host::SETTINGS_KEY
+    );
+    h.click("快捷键");
+    h.position("Ctrl + Shift + P");
+    h.key(Key::F, Modifiers::CTRL);
+    h.paint(vec![Event::Text("候选字体".into())]);
+    h.paint(vec![]);
+    h.click("系统默认（苹方）");
+    assert!(!h.app.repo.dirty());
+    h.paint(vec![Event::Text("Songti SC".into())]);
+    assert_eq!(h.app.repo.draft.options.typeface, "Songti SC");
+    for _ in 0..9 {
+        h.key(Key::Backspace, Modifiers::NONE);
+    }
+    assert!(!h.app.repo.dirty());
+    assert!(h.app.repo.draft.options.validate().is_ok());
+    for expert in [true, false] {
+        let options = crate::config::preset(expert);
+        assert_eq!(options.key_settings, 768 + b'P' as usize);
+        assert!(options.validate().is_ok());
+    }
+}
+
+#[test]
+fn trial_opens_on_demand_and_is_discarded_when_leaving() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(960., 736.));
+    assert!(h.app.trial.is_none());
+    h.click("五笔 98");
+    h.click("输入试打");
+    assert!(h.app.trial.is_some());
+    h.position("五笔 98");
+    h.click("常用设置");
+    assert!(h.app.trial.is_none());
+    h.click("撤销更改");
+    assert!(h.app.trial.is_none());
+}
+
+#[test]
+fn menu_routes_do_not_override_a_settings_draft() {
+    let mut h = Harness::new(&test_dir(), vec2(960., 736.));
+    h.click("五笔 98");
+    for (id, page) in [
+        (1, Page::Main),
+        (5, Page::Skins),
+        (6, Page::Panel),
+        (2, Page::Words),
+        (3, Page::Trial),
+    ] {
+        assert_eq!(Page::start(id), page);
+        h.app.go(Page::start(id));
+        h.paint(vec![]);
+        assert_eq!(h.app.page, page);
+        assert_eq!(h.app.repo.draft.options.table, 1);
+        assert!(h.app.repo.dirty());
+    }
 }

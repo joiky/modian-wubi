@@ -1,5 +1,7 @@
 use crate::{Candidate, Source};
 use std::cmp::Reverse;
+#[path = "prefix.rs"]
+mod prefix;
 
 #[derive(Clone, Copy)]
 struct Index(&'static [u8]);
@@ -8,7 +10,7 @@ static WUBI98: Index = Index(include_bytes!(concat!(env!("OUT_DIR"), "/wubi98.bi
 static PINYIN: Index = Index(include_bytes!(concat!(env!("OUT_DIR"), "/pinyin.bin")));
 
 impl Index {
-    // See the MDUTF803 layout emitted by build.rs. Wubi codes fit in their
+    // See the MDUTF804 layout emitted by build.rs. Wubi codes fit in their
     // row, while pinyin codes can be longer and live in the UTF-8 pool.
     const HEADER: usize = 24;
     const ROW: usize = 12;
@@ -47,9 +49,19 @@ impl Index {
     fn by_word(self, index: usize) -> usize {
         self.u32(Self::HEADER + self.len() * Self::ROW + index * 4)
     }
+    fn prefix_range(self, key: &str) -> Option<(usize, usize)> {
+        let slot = prefix::slot(key.as_bytes())?;
+        let offset = self.u32(20) - self.u32(16) - prefix::BYTES + slot * 4;
+        Some((self.u32(offset), self.u32(offset + 4)))
+    }
     fn lower(self, key: &str, reverse: bool) -> usize {
         let (mut l, mut r) = (0, if reverse { self.u32(12) } else { self.len() });
-        if reverse
+        if !reverse && let Some((first, end)) = self.prefix_range(key) {
+            if key.len() <= 2 {
+                return first;
+            }
+            (l, r) = (first, end);
+        } else if reverse
             && r > 0
             && let Some(ch @ '\u{3400}'..='\u{9fff}') = key.chars().next()
         {
@@ -178,9 +190,9 @@ impl Table {
             let (hint, src) = if py {
                 (self.reverse(word), Source::Pinyin)
             } else {
-                (key, Source::Wubi)
+                (idx.code(i), Source::Wubi)
             };
-            out.push(Candidate::new(word, hint, src));
+            out.push(Candidate::from_table(word, hint, src));
         }
     }
     pub(crate) fn complete(self, key: &str, py: bool, out: &mut Vec<Candidate>) {
@@ -231,7 +243,7 @@ impl Table {
             } else {
                 rev
             };
-            out.push(Candidate::new(word, hint, Source::Completion));
+            out.push(Candidate::from_table(word, hint, Source::Completion));
             if out.len() >= 30 {
                 break;
             }
@@ -268,7 +280,7 @@ impl Table {
             let i = start + offset;
             let word = idx.word(i);
             if seen.insert(word) && !out[..prior].iter().any(|c| c.text == word) {
-                out.push(Candidate::new(word, idx.code(i), Source::Wildcard))
+                out.push(Candidate::from_table(word, idx.code(i), Source::Wildcard))
             }
         }
     }
@@ -295,7 +307,7 @@ impl Table {
         for i in words {
             let word = &idx.word(i)[prefix.len()..];
             if !out.iter().any(|c| c.text == word) {
-                out.push(Candidate::new(word, idx.code(i), Source::Prediction))
+                out.push(Candidate::from_table(word, idx.code(i), Source::Prediction))
             }
             if out.len() >= 36 {
                 break;
@@ -308,9 +320,66 @@ impl Table {
 mod tests {
     use super::*;
     #[test]
+    fn dictionary_rows_borrow_immutable_table_bytes() {
+        for table in [Table::Jidian86, Table::Wubi98] {
+            for (key, pinyin) in [("khlg", false), ("yi", true)] {
+                let idx = table.index(pinyin);
+                let mut rows = Vec::new();
+                table.exact(key, pinyin, &mut rows);
+                assert!(!rows.is_empty());
+                let first = idx.lower(key, false);
+                for (i, c) in rows.iter().enumerate() {
+                    assert_eq!(c.text.as_ptr(), idx.word(first + i).as_ptr());
+                    let hint = if pinyin {
+                        table.reverse(&c.text)
+                    } else {
+                        idx.code(first + i)
+                    };
+                    if !hint.is_empty() {
+                        assert_eq!(c.hint.as_ptr(), hint.as_ptr());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forward_ranges_cover_all_short_codes_and_bound_longer_ones() {
+        for idx in [WUBI86, WUBI98, PINYIN] {
+            let mut at = 0;
+            for first in b'a'..=b'z' {
+                for second in b'`'..=b'z' {
+                    let mut key = String::from(first as char);
+                    if second > b'`' {
+                        key.push(second as char);
+                    }
+                    let (start, end) = idx.prefix_range(&key).unwrap();
+                    assert_eq!(start, at);
+                    assert_eq!(start, idx.lower(&key, false));
+                    while at < idx.len()
+                        && idx.code_bytes(at).starts_with(key.as_bytes())
+                        && (key.len() > 1 || idx.code_bytes(at).len() == 1)
+                    {
+                        let code = idx.code(at);
+                        if at == 0 || code != idx.code(at - 1) {
+                            assert_eq!(idx.lower(code, false), at);
+                        }
+                        at += 1;
+                    }
+                    assert_eq!(end, at);
+                }
+            }
+            assert_eq!(at, idx.len());
+            for other in ["", "a!", "Z", "时间"] {
+                assert_eq!(idx.prefix_range(other), None);
+            }
+        }
+    }
+
+    #[test]
     fn all_tables_sorted_and_indexed() {
         for idx in [WUBI86, WUBI98, PINYIN] {
-            assert_eq!(&idx.0[..8], b"MDUTF803");
+            assert_eq!(&idx.0[..8], b"MDUTF804");
             for i in 0..idx.len() {
                 assert!(!idx.code(i).is_empty() && !idx.word(i).is_empty());
                 if i > 0 {

@@ -2,10 +2,14 @@
 //! background workers, event loop, or platform-specific text representation.
 #![forbid(unsafe_code)]
 pub mod appearance;
+mod cache;
+mod commands;
+pub use commands::Command;
 mod dictionary;
 mod input;
 mod learning;
 mod numbers;
+pub mod panel;
 mod profile;
 mod special;
 
@@ -14,7 +18,7 @@ pub use input::{is_input_digit, standard_mark, wide_char};
 pub use learning::Learning;
 pub use numbers::{Clock, format_number};
 pub use profile::*;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -32,15 +36,24 @@ pub enum Source {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
-    pub text: String,
-    pub hint: String,
+    // Built-in candidates point directly into the read-only dictionary.
+    // User text, conversions and computed values own their storage.
+    pub text: Cow<'static, str>,
+    pub hint: Cow<'static, str>,
     pub source: Source,
 }
 impl Candidate {
     pub fn new(text: &str, hint: &str, source: Source) -> Self {
         Self {
-            text: text.into(),
-            hint: hint.into(),
+            text: Cow::Owned(text.into()),
+            hint: Cow::Owned(hint.into()),
+            source,
+        }
+    }
+    fn from_table(text: &'static str, hint: &'static str, source: Source) -> Self {
+        Self {
+            text: Cow::Borrowed(text),
+            hint: Cow::Borrowed(hint),
             source,
         }
     }
@@ -132,6 +145,7 @@ pub struct Engine {
     services: Services,
     code: String,
     candidates: Arc<Vec<Candidate>>,
+    cache: cache::Cache,
     selected: usize,
     stage: Stage,
     last: String,
@@ -153,12 +167,13 @@ impl Default for Engine {
 }
 impl Engine {
     pub fn new(options: Options, services: Services) -> Self {
-        let mut e = Self {
-            options: Arc::default(),
-            table: Table::default(),
+        Self {
+            table: Table::new(options.table),
+            options: Self::prepare_options(options),
             services,
             code: String::new(),
             candidates: Arc::default(),
+            cache: Default::default(),
             selected: 0,
             stage: Stage::Normal,
             last: String::new(),
@@ -172,21 +187,23 @@ impl Engine {
             interim: Arc::default(),
             misses: Arc::default(),
             changes: Vec::new(),
-        };
-        e.configure(options);
-        e
+        }
     }
-    pub fn configure(&mut self, mut options: Options) {
+    fn prepare_options(mut options: Options) -> Arc<Options> {
+        options.page_size = options.page_size.clamp(3, 9);
+        options.font_size = options.font_size.clamp(12, 36);
+        options.user.sort_by(|a, b| a.0.cmp(&b.0));
+        Arc::new(options)
+    }
+    pub fn configure(&mut self, options: Options) {
         if self.options.table != options.table {
             self.learned = Arc::default();
             self.interim = Arc::default();
             self.misses = Arc::default();
         }
         self.table = Table::new(options.table);
-        options.page_size = options.page_size.clamp(3, 9);
-        options.font_size = options.font_size.clamp(12, 36);
-        options.user.sort_by(|a, b| a.0.cmp(&b.0));
-        self.options = Arc::new(options);
+        self.options = Self::prepare_options(options);
+        self.cache = Default::default();
         self.reset()
     }
     pub fn options(&self) -> &Options {
@@ -350,12 +367,12 @@ impl Engine {
         if let Some(items) = Arc::get_mut(&mut self.candidates) {
             items.clear();
         } else {
-            self.candidates = Arc::default();
+            static EMPTY: std::sync::OnceLock<Arc<Vec<Candidate>>> = std::sync::OnceLock::new();
+            self.candidates = EMPTY.get_or_init(Arc::default).clone();
         }
     }
-    fn refresh(&mut self) {
+    fn lookup_uncached(&mut self) {
         self.clear_candidates();
-        self.selected = 0;
         if self.code.is_empty() {
             return;
         }
@@ -459,7 +476,7 @@ impl Engine {
             return String::new();
         }
         let allow = self.stage == Stage::Normal && !self.once;
-        let mut text = item.text.clone();
+        let mut text = item.text.to_string();
         if allow
             && self.options.proofread
             && index == 0

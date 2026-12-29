@@ -1,6 +1,6 @@
 use crate::{App, config::Data, theme::*};
 use eframe::egui::*;
-use modian_core::{Engine, Key as Input, Stage};
+use modian_core::{Engine, Key as Input};
 
 pub struct Trial {
     engine: Engine,
@@ -11,7 +11,7 @@ pub struct Trial {
 }
 impl Trial {
     pub fn new(data: &Data) -> Self {
-        let mut engine = Engine::new(data.options.clone(), modian_windows::services());
+        let mut engine = Engine::new(data.options.clone(), crate::host::services());
         engine.set_learned(data.learning[data.options.table].clone());
         Self {
             engine,
@@ -77,13 +77,7 @@ impl Trial {
     }
     fn toggle(&mut self) {
         if self.engine.composing() {
-            let action = match self.engine.options().shift_action {
-                2 => Input::Escape,
-                _ if self.engine.stage() == Stage::English => Input::Enter,
-                1 if !self.engine.list().is_empty() => Input::Choose(self.engine.selected()),
-                _ => Input::Raw,
-            };
-            self.apply(action);
+            self.apply(self.engine.finish_switch());
             self.engine.cancel();
         }
         self.chinese = !self.chinese;
@@ -161,50 +155,28 @@ impl Trial {
             return false;
         }
         let chord = vk + usize::from(m.ctrl) * 256 + usize::from(m.shift) * 512;
-        let o = self.engine.options();
-        if chord == o.key_language {
-            self.toggle();
+        use modian_core::Command;
+        let e = &self.engine;
+        if self.chinese && m.ctrl && !m.shift && (49..=57).contains(&vk) && e.composing() {
+            self.apply(Input::Promote(vk - 49));
             return true;
         }
-        let busy = self.engine.composing();
-        if self.chinese {
-            let action = if chord == o.key_symbols {
-                Some(Input::Symbols)
-            } else if chord == o.key_rare {
-                Some(Input::ShowRare)
-            } else if chord == o.key_lookup {
-                Some(Input::Lookup)
-            } else if chord == o.key_add {
-                Some(Input::Add)
-            } else if m.ctrl && !m.shift && (49..=57).contains(&vk) && busy {
-                Some(Input::Promote(vk - 49))
-            } else {
-                None
-            };
-            if let Some(key) = action {
-                self.apply(key);
-                return true;
+        match e.shortcut(chord, self.chinese, e.composing()) {
+            Some(Command::Toggle) => self.toggle(),
+            Some(Command::Input(key)) => self.apply(key),
+            Some(
+                change @ (Command::Width
+                | Command::Marks
+                | Command::Scheme
+                | Command::Single
+                | Command::Script),
+            ) => {
+                let mut next = e.options().clone();
+                change.change(&mut next);
+                self.engine.configure(next);
             }
+            _ => return false,
         }
-        let mut next = if !busy && [o.key_width, o.key_punctuation].contains(&chord)
-            || self.chinese && [o.key_scheme, o.key_single, o.key_script].contains(&chord)
-        {
-            o.clone()
-        } else {
-            return false;
-        };
-        if chord == o.key_width {
-            next.full_width = !next.full_width
-        } else if chord == o.key_punctuation {
-            next.punctuation = !next.punctuation
-        } else if chord == o.key_scheme {
-            next.mode = if next.mode == 1 { 0 } else { 1 }
-        } else if chord == o.key_single {
-            next.single_only = !next.single_only
-        } else if chord == o.key_script {
-            next.traditional = !next.traditional
-        }
-        self.engine.configure(next);
         true
     }
     fn handle(&mut self, ctx: &Context) {
@@ -285,15 +257,20 @@ impl Trial {
 }
 impl App {
     pub fn reset_trial(&mut self) {
-        self.trial = Trial::new(&self.repo.draft)
+        self.trial = None;
+    }
+    pub fn trial_mut(&mut self) -> &mut Trial {
+        // Defer cloning and indexing the private dictionary until it is used.
+        self.trial
+            .get_or_insert_with(|| Trial::new(&self.repo.draft))
     }
     pub fn trial_ui(&mut self, ui: &mut Ui) {
+        let t = self.trial_mut();
         if !ui.ctx().wants_keyboard_input() {
-            self.trial.handle(ui.ctx())
+            t.handle(ui.ctx())
         }
         ui.add_space(6.);
         let mut clear = false;
-        let t = &mut self.trial;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_space(8.);
@@ -354,86 +331,26 @@ impl App {
                         ui.label(RichText::new(&t.text).size(22.).color(ink()));
                     }
                 });
-            let e = &t.engine;
-            let mut pick = None;
-            let mut change = None;
-            Frame::new()
-                .fill(canvas())
-                .corner_radius(7)
-                .inner_margin(12)
+            let change = Frame::new()
+                .fill(soft().lerp_to_gamma(canvas(), 0.35))
+                .corner_radius(10)
+                .inner_margin(14)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if e.composing() {
-                                e.panel_code()
-                            } else {
-                                "等待输入"
-                            })
-                            .monospace()
-                            .size(16.)
-                            .color(accent()),
-                        );
-                        if e.composing() {
-                            ui.label(note(e.description()));
-                        }
-                        if e.page_count() > 1 {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("›").clicked() {
-                                    change = Some(Input::PageNext)
-                                }
-                                ui.label(note(format!("{} / {}", e.page() + 1, e.page_count())));
-                                if ui.small_button("‹").clicked() {
-                                    change = Some(Input::PagePrev)
-                                }
-                            });
-                        }
-                    });
-                    let o = e.options();
-                    let layout = if o.vertical {
-                        Layout::top_down(Align::Min)
-                    } else {
-                        Layout::left_to_right(Align::Center).with_main_wrap(true)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.set_min_height(37.);
-                        if !e.composing() {
-                            ui.label(note("空格确认首选，按数字选词，Esc 取消。"));
-                        } else if e.list().is_empty() {
-                            ui.label("继续输入编码，或按退格修正。");
-                        }
-                        for (i, item) in e.page_items().iter().enumerate() {
-                            let index = e.page() * o.page_size + i;
-                            let mut text = if o.show_number {
-                                format!("{}  {}", i + 1, item.text)
-                            } else {
-                                item.text.clone()
-                            };
-                            let hint = e.candidate_hint(item);
-                            if !hint.is_empty() {
-                                text.push_str("   ");
-                                text.push_str(hint);
-                            }
-                            if crate::skins::candidate(
-                                ui,
-                                o,
-                                &text,
-                                index == e.selected(),
-                                o.font_size as f32,
-                                o.mouse_select,
-                            )
-                            .clicked()
-                            {
-                                pick = Some(index)
-                            }
-                        }
-                    });
-                });
-            if let Some(i) = pick {
-                t.apply(Input::Choose(i))
-            }
+                    if !t.engine.composing() {
+                        ui.label(title("等待输入", 15.));
+                        ui.label(note("空格确认首选，数字选词，退格修改编码，Esc 取消。"));
+                        return None;
+                    }
+                    let key = crate::candidates::trial(ui, &t.engine);
+                    if t.engine.list().is_empty() {
+                        ui.label(note("继续输入编码，或按退格修正。"));
+                    }
+                    key
+                })
+                .inner;
             if let Some(key) = change {
-                t.apply(key)
+                t.apply(key);
             }
             ui.add_space(10.);
         });

@@ -129,7 +129,7 @@ impl ITfCandidateListUIElement_Impl for Candidates_Impl {
             .words
             .borrow()
             .get(i as usize)
-            .map(|item| BSTR::from(item.text.as_str()))
+            .map(|item| BSTR::from(item.text.as_ref()))
             .ok_or_else(|| E_INVALIDARG.into())
     }
     fn GetPageIndex(&self, p: *mut u32, n: u32, total: *mut u32) -> Result<()> {
@@ -248,8 +248,10 @@ impl ITfLangBarItem_Impl for Button_Impl {
         }))
     }
 }
-const ITEMS: [(u32, &str); 8] = [
+const ITEMS: [(u32, &str); 10] = [
     (1, "输入法设置…"),
+    (12, "皮肤与外观…"),
+    (13, "候选窗设置…"),
     (2, "个人词库…"),
     (3, "输入试打…"),
     (0, "切换中英文"),
@@ -291,7 +293,7 @@ impl ITfLangBarItemButton_Impl for Button_Impl {
         }
         self.mode
             .target
-            .send(Command::from_menu(id).ok_or(E_INVALIDARG)?)
+            .send(crate::from_menu(id).ok_or(E_INVALIDARG)?)
     }
     fn GetIcon(&self) -> Result<HICON> {
         let id = if self.mode.chinese.get() { 102 } else { 103 };

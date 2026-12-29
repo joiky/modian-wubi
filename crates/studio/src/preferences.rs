@@ -24,6 +24,32 @@ fn all() -> &'static [Setting] {
                     .collect::<Vec<_>>()
                     .try_into()
                     .expect("setting columns");
+                #[cfg(target_os = "macos")]
+                let (title, help, items) = match key {
+                    "traditional" => (title, "使用 macOS 的简繁转换，候选与正文同步。", items),
+                    "fontSize" => (title, "默认 14 点，随屏幕缩放。", "点"),
+                    "gap" => (title, help, "点"),
+                    "typeface" => (title, "输入已安装的字体名称，留空使用系统字体。", items),
+                    "keySettings" => (title, "也可在输入法菜单或右击候选窗打开。", items),
+                    "statusBar" => (
+                        title,
+                        "浮动状态栏可拖动，右击可打开设置。",
+                        "仅菜单栏|跟随光标|浮动，记住本次位置",
+                    ),
+                    "showMode" => (title, "切换中英、全半角或标点时短暂提示。", items),
+                    "forceFollow" => (
+                        title,
+                        "部分应用报告的光标位置不准确时，可改用选区末尾。",
+                        items,
+                    ),
+                    "generalTone" => (title, "使用 Mac 系统提示音。", "默认提示|Glass|Basso|Tink"),
+                    "manualRank" => (
+                        title,
+                        "Ctrl + 数字置顶。向前删除键（Fn + Delete）再按数字隐藏。",
+                        items,
+                    ),
+                    _ => (title, help, items),
+                };
                 Setting {
                     tab,
                     group,
@@ -37,6 +63,91 @@ fn all() -> &'static [Setting] {
             .collect()
     })
 }
+fn search_index() -> &'static [String] {
+    static INDEX: OnceLock<Vec<String>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        all()
+            .iter()
+            .map(|s| {
+                [s.tab, s.group, s.title, s.help, s.key, s.items]
+                    .join("\n")
+                    .to_lowercase()
+            })
+            .collect()
+    })
+}
+
+fn segments(ui: &mut Ui, labels: &[&str], selected: &mut usize) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
+        Frame::new()
+            .fill(canvas())
+            .corner_radius(9)
+            .inner_margin(3)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, &label) in labels.iter().enumerate().rev() {
+                        let active = index == *selected;
+                        let button =
+                            Button::new(RichText::new(label).size(13.5).color(if active {
+                                on_accent()
+                            } else {
+                                ink()
+                            }))
+                            .corner_radius(7)
+                            .min_size(vec2(68., 29.))
+                            .fill(if active {
+                                accent()
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::NONE);
+                        let response = ui.add(button).on_hover_cursor(CursorIcon::PointingHand);
+                        response.widget_info(|| {
+                            WidgetInfo::selected(WidgetType::RadioButton, true, active, label)
+                        });
+                        if response.clicked() {
+                            *selected = index;
+                        }
+                    }
+                });
+            });
+    });
+}
+
+fn favorites(ui: &mut Ui, o: &mut modian_core::Options) {
+    section(ui, "输入方案");
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.;
+        for (i, name) in ["输入模式", "五笔码表", "候选排列"].into_iter().enumerate() {
+            if i > 0 {
+                hairline(ui);
+            }
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(normal(name));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match i {
+                        0 => segments(ui, &["五笔拼音混输", "纯五笔", "纯拼音"], &mut o.mode),
+                        1 => {
+                            ui.add_enabled_ui(o.mode != 2, |ui| {
+                                segments(ui, &["极点五笔 86", "五笔 98"], &mut o.table);
+                            })
+                            .response
+                            .on_disabled_hover_text("切换到混输或纯五笔后可选码表");
+                        }
+                        _ => {
+                            let mut index = usize::from(o.vertical);
+                            segments(ui, &["横向", "纵向"], &mut index);
+                            o.vertical = index == 1;
+                        }
+                    });
+                });
+            });
+        }
+    });
+}
+
 pub const PUNCTUATION: &str = "/\\,.!?:;\"'()[]<>~^_{}$+-=|@#%&*\x60";
 pub fn chord(value: usize) -> String {
     if value == 0 {
@@ -48,9 +159,23 @@ pub fn chord(value: usize) -> String {
         27 => "Esc".into(),
         32 => "空格".into(),
         65..=90 | 48..=57 => (vk as u8 as char).to_string(),
-        _ => modian_windows::logical(vk, false)
-            .and_then(|key| key.printable())
-            .map_or_else(|| "?".into(), |c| c.to_string()),
+        _ => [
+            Key::Semicolon,
+            Key::Equals,
+            Key::Comma,
+            Key::Minus,
+            Key::Period,
+            Key::Slash,
+            Key::Backtick,
+            Key::OpenBracket,
+            Key::Backslash,
+            Key::CloseBracket,
+            Key::Quote,
+        ]
+        .into_iter()
+        .zip(r";=,-./`[\]'".chars())
+        .find(|(key, _)| self::vk(*key) == Some(vk))
+        .map_or_else(|| "?".into(), |(_, c)| c.to_string()),
     };
     format!(
         "{}{}{}",
@@ -206,6 +331,32 @@ impl App {
                 }
                 opt.set_number(v.key, n);
             }
+            #[cfg(target_os = "macos")]
+            "Field" if v.key == "typeface" => {
+                // Keep the shared default in profiles, including when a user
+                // clears the field after trying a custom font.
+                const DEFAULT: &str = "Microsoft YaHei UI";
+                let mut value = if opt.typeface.eq_ignore_ascii_case(DEFAULT) {
+                    String::new()
+                } else {
+                    opt.typeface.clone()
+                };
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut value)
+                            .hint_text("系统默认（苹方）")
+                            .desired_width(213.)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .changed()
+                {
+                    opt.typeface = if value.is_empty() {
+                        DEFAULT.to_owned()
+                    } else {
+                        value
+                    };
+                }
+            }
             "Field" => {
                 if let Some(s) = opt.field_mut(v.key) {
                     ui.add(
@@ -238,21 +389,12 @@ impl App {
         let tab = self.page.tab();
         let needle = self.search.trim().to_lowercase();
         let search = !needle.is_empty();
-        let mut found = Vec::new();
-        for &setting in all() {
+        let mut found = Vec::with_capacity(20);
+        for (index, &setting) in all().iter().enumerate() {
             let matched = if search {
-                [
-                    setting.tab,
-                    setting.group,
-                    setting.title,
-                    setting.help,
-                    setting.key,
-                    setting.items,
-                ]
-                .iter()
-                .any(|part| part.to_lowercase().contains(&needle))
+                search_index()[index].contains(&needle)
             } else {
-                setting.tab == tab
+                setting.tab == tab && !(self.page == Page::Main && setting.key == "mode")
                     || tab == "标点" && matches!(setting.key, "fullWidth" | "punctuation")
             };
             if matched {
@@ -281,11 +423,14 @@ impl App {
             return;
         }
         if !search
-            && self.page == Page::Panel
+            && matches!(self.page, Page::Main | Page::Panel)
             && crate::skins::preview(ui, &self.repo.draft.options)
         {
             self.go(Page::Skins);
             return;
+        }
+        if !search && self.page == Page::Main {
+            favorites(ui, &mut self.repo.draft.options);
         }
         if search
             && found.iter().any(|setting| setting.key == "skin")

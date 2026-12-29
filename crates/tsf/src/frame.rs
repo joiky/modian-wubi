@@ -1,7 +1,21 @@
 //! A complete, immutable candidate layout for a single page. Measurements
 //! are taken once per code change. Moving the caret only moves the window.
 use crate::{Engine, Key, Options, surface::*};
-use modian_core::appearance::skin;
+use modian_core::{
+    appearance::skin,
+    panel::{CAPACITY, Layout, Metrics, Rect},
+};
+fn bounds(area: Rect) -> Bounds {
+    rect(area.left, area.top, area.right, area.bottom)
+}
+fn geometry(r: Bounds) -> Rect {
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
 use std::{cell::Cell, rc::Rc};
 use windows_sys::Win32::{
     Foundation::{HWND, SIZE},
@@ -100,16 +114,8 @@ pub struct Frame {
     pub work: Bounds,
     theme: Theme,
     pub contrast: Cell<bool>,
-    code_width: i32,
-    pad: i32,
-    header: i32,
-    num_width: i32,
-    right: i32,
-    hint_gap: i32,
-    page_width: i32,
-    tag_width: i32,
-    prev: Bounds,
-    next: Bounds,
+    layout: Layout,
+    metrics: Metrics,
     tag: String,
     code: String,
     page: String,
@@ -146,115 +152,56 @@ impl Frame {
         } else {
             String::new()
         };
-        let c = o.compact;
         let d = fonts.dpi;
         let s = |v| scale(v, d);
-        let choose = |a, b| s(if c { a } else { b });
-        let pad = choose(4, 7);
-        let gap = choose(2, 3);
-        let button = choose(19, 25);
-        let max_w = (work.right - work.left - 2 * pad).max(1);
-        let max_h = (work.bottom - work.top - 2 * pad).max(1);
         let (digit, main_height) = fonts.metrics(dc);
-        let header = if c {
-            s(fonts.size + 7).max(digit.cy + s(3))
-        } else {
-            s(fonts.size + 17)
-        };
-        let row = if c {
-            s(fonts.size + 10).max(main_height + s(3))
-        } else {
-            s(fonts.size + 18)
-        };
-        let right = choose(6, 9);
-        let hint_gap = choose(5, 7);
-        let num_width = if !o.show_number {
-            right
-        } else if c {
-            digit.cx + s(9)
-        } else {
-            s(24)
-        };
-        let page_width = (fonts.small.measure(dc, &page).cx + s(10)).max(if c { 0 } else { s(53) });
-        let extra = if c {
-            4 * pad
-                + s(12)
-                + if page.is_empty() {
-                    0
-                } else {
-                    2 * button + page_width
-                }
-        } else if page.is_empty() {
-            s(50)
-        } else {
-            s(91) + page_width
-        };
-        let limit = if c { max_w.min(s(460)) } else { max_w };
-        let tag_width = fonts.tag(contrast).measure(dc, &tag).cx;
-        let code_width = fonts.code.measure(dc, code).cx;
-        let min_w = limit.min(choose(116, 210).max(code_width + tag_width + extra));
-        let mut horizontal = 2 * pad;
-        let mut longest = 0;
+        let metrics = Metrics::new(
+            fonts.size,
+            o.compact,
+            o.show_number,
+            d,
+            digit.cx,
+            main_height,
+            digit.cy,
+        );
+        let max_w = (work.right - work.left - 2 * metrics.pad).max(1);
+        let max_h = (work.bottom - work.top - 2 * metrics.pad).max(1);
+        let mut widths = [0; CAPACITY];
         let first = e.page() * o.page_size;
         let mut items = Vec::with_capacity(o.page_size);
         for (i, item) in e.page_items().iter().enumerate() {
             let hint = e.candidate_hint(item);
             let word_width = fonts.main.measure(dc, &item.text).cx;
             let hint_width = fonts.small.measure(dc, hint).cx;
-            let full = word_width
-                + num_width
-                + right
-                + s(1)
-                + if hint_width == 0 {
-                    0
-                } else {
-                    hint_width + hint_gap
-                };
-            if i > 0 {
-                horizontal += gap
-            }
+            widths[i] = metrics.item_width(word_width, hint_width);
             items.push(Item {
                 index: first + i,
-                word: item.text.clone(),
+                word: item.text.to_string(),
                 hint: hint.into(),
                 word_width,
                 hint_width,
-                area: rect(
-                    horizontal - pad,
-                    header,
-                    horizontal - pad + full,
-                    header + row,
-                ),
+                area: Bounds::default(),
             });
-            horizontal += full;
-            longest = longest.max(full);
         }
-        let count = items.len() as i32;
-        let (width, height) = if o.vertical || horizontal > max_w.min(choose(620, 850)) {
-            let width = (longest + 2 * pad).clamp(min_w, limit);
-            let gaps = gap * (count - 1).max(0);
-            let fit = row.min(((max_h - header - pad - gaps) / count.max(1)).max(1));
-            for (i, item) in items.iter_mut().enumerate() {
-                let y = header + i as i32 * (fit + gap);
-                item.area = rect(pad, y, width - pad, y + fit);
-            }
-            (width, header + count * fit + gaps + pad)
-        } else {
-            (
-                horizontal.clamp(min_w, max_w),
-                header + if count == 0 { choose(2, 4) } else { row + pad },
-            )
-        };
-        let button = button.min(((width - 2 * pad) / 3).max(1));
-        let next = rect(width - pad - button, s(1), width - pad, header - s(1));
-        let prev = rect(next.left - button, next.top, next.left, next.bottom);
+        let layout = metrics.layout(
+            max_w,
+            max_h,
+            o.vertical,
+            fonts.code.measure(dc, code).cx,
+            fonts.tag(contrast).measure(dc, &tag).cx,
+            fonts.small.measure(dc, &page).cx,
+            &widths[..items.len()],
+        );
+        for (item, cell) in items.iter_mut().zip(layout.cells) {
+            item.area = bounds(cell);
+        }
         Self {
             fonts,
             items,
             selected: e.selected().saturating_sub(first),
             generation,
-            width,
-            height,
+            width: layout.width,
+            height: layout.height,
             follow: o.follow,
             gap: s(o.gap as i32),
             wheel: o.wheel,
@@ -263,16 +210,8 @@ impl Frame {
             work,
             theme: Theme::new(o),
             contrast: Cell::new(contrast),
-            code_width,
-            pad,
-            header,
-            num_width,
-            right,
-            hint_gap,
-            page_width,
-            tag_width: tag_width + s(4),
-            prev,
-            next,
+            layout,
+            metrics,
             tag,
             code: code.into(),
             page,
@@ -280,10 +219,10 @@ impl Frame {
     }
     pub fn hit(&self, x: i32, y: i32) -> Option<Key> {
         if !self.page.is_empty() {
-            if inside(self.next, x, y) {
+            if inside(bounds(self.layout.next), x, y) {
                 return Some(Key::PageNext);
             }
-            if inside(self.prev, x, y) {
+            if inside(bounds(self.layout.prev), x, y) {
                 return Some(Key::PagePrev);
             }
         }
@@ -297,23 +236,10 @@ impl Frame {
     }
 
     pub(crate) fn text_bounds(&self, item: &Item) -> (Bounds, Option<Bounds>) {
-        let r = item.area;
-        let left = r.left + self.num_width;
-        let right = r.right - self.right;
-        let start = right - item.hint_width;
-        // On a small monitor preserve room for a complete word or a
-        // meaningful prefix and ellipsis before spending space on the hint.
-        let min_word = item
-            .word_width
-            .min(scale(3 * self.fonts.size, self.fonts.dpi));
-        if item.hint_width > 0 && start >= left + min_word + self.hint_gap {
-            (
-                rect(left, r.top, start - self.hint_gap, r.bottom),
-                Some(rect(start, r.top, right, r.bottom)),
-            )
-        } else {
-            (rect(left, r.top, right, r.bottom), None)
-        }
+        let (word, hint) =
+            self.metrics
+                .text_bounds(geometry(item.area), item.word_width, item.hint_width);
+        (bounds(word), hint.map(bounds))
     }
 
     pub fn draw(&self, dc: HDC, hover: Option<Key>) {
@@ -323,55 +249,44 @@ impl Frame {
         let contrast = self.contrast.get();
         let style = self.theme.resolve(f.dpi, contrast);
         let c = &style.colors;
-        let bounds = rect(0, 0, self.width, self.height);
-        let head = self.header;
-        fill(dc, bounds, c.edge, 0);
-        fill(dc, inset(bounds, 1), c.paper, 0);
+        let panel = rect(0, 0, self.width, self.height);
+        let head = self.layout.header;
+        fill(dc, panel, c.edge, 0);
+        fill(dc, inset(panel, 1), c.paper, 0);
         if c.canvas != c.paper {
             fill(dc, rect(1, 1, self.width - 1, head - s(1)), c.canvas, 0);
         }
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
         }
-        let left = 2 * self.pad;
-        let mut end = self.width - left;
+        let layout = &self.layout;
         if !self.page.is_empty() {
             let font = if f.compact { &f.code } else { &f.main };
             for (key, r, label) in [
-                (Key::PagePrev, self.prev, "‹"),
-                (Key::PageNext, self.next, "›"),
+                (Key::PagePrev, bounds(self.layout.prev), "‹"),
+                (Key::PageNext, bounds(self.layout.next), "›"),
             ] {
                 if hover == Some(key) {
                     style.hover(dc, r);
                 }
                 font.draw(dc, label, r, c.ink, DT_CENTER);
             }
-            end = self.prev.left;
-            if end - left >= self.page_width + self.code_width.min(s(36)) {
-                end -= self.page_width;
-                f.small.draw(
-                    dc,
-                    &self.page,
-                    rect(end, 1, self.prev.left - s(2), head),
-                    c.muted,
-                    DT_RIGHT,
-                );
+            if !layout.page.is_empty() {
+                f.small
+                    .draw(dc, &self.page, bounds(layout.page), c.muted, DT_RIGHT);
             }
         }
-        // Keep the code anchored to the left. The tiny motif only consumes
-        // spare room between the code and its right-aligned mode label.
-        let tag = rect(end - self.tag_width, 1, end, head);
-        if tag.left - s(6) >= left + self.code_width.min(s(64)) {
-            f.tag(contrast).draw(dc, &self.tag, tag, c.muted, DT_RIGHT);
-            end = tag.left - s(6);
-            if end - left >= self.code_width + s(16) {
-                style.mark(dc, rect(end - s(11), 1, end + s(1), head));
-            }
+        if !layout.tag.is_empty() {
+            f.tag(contrast)
+                .draw(dc, &self.tag, bounds(layout.tag), c.muted, DT_RIGHT);
+        }
+        if !layout.mark.is_empty() {
+            style.mark(dc, bounds(layout.mark));
         }
         f.code.draw(
             dc,
             &self.code,
-            rect(left, 1, end, head),
+            bounds(layout.code),
             if contrast { c.ink } else { c.accent },
             DT_LEFT,
         );

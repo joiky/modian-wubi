@@ -22,8 +22,8 @@ use windows_sys::Win32::{
     },
 };
 mod identity;
-pub mod store;
 pub use identity::{CLASSIC, CURRENT, TipId};
+pub use modian_profile as store;
 pub const NAME: &str = "墨点五笔";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ModianWubi";
@@ -99,6 +99,8 @@ pub enum Page {
     Settings,
     Dictionary,
     Trial,
+    Skins,
+    PanelSettings,
 }
 impl Page {
     pub fn open(&self) -> io::Result<()> {
@@ -113,6 +115,8 @@ impl Page {
             Self::Settings => "\" --settings",
             Self::Dictionary => "\" --dictionary",
             Self::Trial => "\" --trial",
+            Self::Skins => "\" --skins",
+            Self::PanelSettings => "\" --panel",
         });
         let mut command = wide(command);
         let start = STARTUPINFOW {

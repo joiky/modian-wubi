@@ -1,0 +1,294 @@
+// Local integration checks. Events are ordinary objects passed directly to
+// this controller. No application is targeted, no system events are posted,
+// and the real profile is never opened.
+#import "../Panel.h"
+#import <InputMethodKit/InputMethodKit.h>
+#import <Carbon/Carbon.h>
+#include <assert.h>
+
+void MDGallery(void);
+static NSUInteger requested;
+void MDShowSettings(NSUInteger page) { requested = page; }
+
+@interface ModianController : IMKInputController
+@end
+@interface TestController : ModianController
+@property MDPage currentPage;
+@end
+@implementation TestController
+- (void)updateStatus:(MDPage)page alert:(BOOL)alert {
+}
+- (void)showPanel:(id<IMKTextInput>)client page:(MDPage)page {
+    self.currentPage = page;
+}
+@end
+
+@interface Document : NSObject
+@property (copy) NSString *body, *mark;
+@property NSUInteger writes;
+@end
+@implementation Document
+- (void)insertText:(NSString *)text replacementRange:(NSRange)r {
+    assert(r.location == NSNotFound);
+    if (!text.length)
+        return; // NSTextView can ignore an empty insertion.
+    self.body = [self.body stringByAppendingString:text];
+    self.mark = @"";
+    self.writes++;
+}
+- (void)setMarkedText:(NSString *)text selectionRange:(NSRange)selection replacementRange:(NSRange)r {
+    assert(r.location == NSNotFound && selection.length == 0 && selection.location == text.length);
+    self.mark = text;
+    self.writes++;
+}
+- (NSRange)selectedRange {
+    return NSMakeRange(self.body.length, 0);
+}
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)r {
+    return [[NSAttributedString alloc] initWithString:[self.body substringWithRange:r]];
+}
+@end
+
+static BOOL handle(TestController *controller, Document *doc, NSString *input, unsigned short keyCode) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                    characters:input
+                   charactersIgnoringModifiers:input
+                                     isARepeat:NO
+                                       keyCode:keyCode];
+    return [controller handleEvent:event client:(id)doc];
+}
+static void testInput(void) {
+    TestController *c = [TestController new];
+    Document *doc = [Document new];
+    doc.body = @"你好";
+    for (NSString *key in @[ @"\b", @"\x7f", @"" ]) {
+        for (NSString *ch in @[ @"k", @"h", @"l" ])
+            assert(handle(c, doc, ch, 0));
+        assert([doc.mark isEqual:@"khl"] && c.currentPage.visible);
+        for (NSString *mark in @[ @"kh", @"k", @"" ]) {
+            assert(handle(c, doc, key, kVK_Delete));
+            assert([doc.body isEqual:@"你好"] && [doc.mark isEqual:mark]);
+            assert(c.currentPage.visible == (mark.length != 0));
+        }
+        assert(!handle(c, doc, key, kVK_Delete));
+    }
+    assert(handle(c, doc, @"k", kVK_ANSI_K));
+    assert(handle(c, doc, @"\x1b", kVK_Escape));
+    assert([doc.body isEqual:@"你好"] && !doc.mark.length);
+    for (NSNumber *modifier in
+         @[ @(NSEventModifierFlagControl), @(NSEventModifierFlagOption), @(NSEventModifierFlagCommand) ]) {
+        for (NSString *ch in @[ @"k", @"h", @"l" ])
+            assert(handle(c, doc, ch, 0));
+        NSEvent *erase = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                          location:NSZeroPoint
+                                     modifierFlags:modifier.unsignedIntegerValue
+                                         timestamp:0
+                                      windowNumber:0
+                                           context:nil
+                                        characters:@"\x7f"
+                       charactersIgnoringModifiers:@"\x7f"
+                                         isARepeat:NO
+                                           keyCode:kVK_Delete];
+        assert([c handleEvent:erase client:(id)doc]);
+        assert([doc.body isEqual:@"你好"] && !doc.mark.length);
+        assert(![c handleEvent:erase client:(id)doc]);
+    }
+    assert(handle(c, doc, @"k", kVK_ANSI_K));
+    [c commitComposition:(id)doc];
+    assert([doc.body isEqual:@"你好"] && !doc.mark.length);
+    for (NSString *ch in @[ @"k", @"h", @"l", @"g" ])
+        assert(handle(c, doc, ch, 0));
+    NSUInteger writes = doc.writes;
+    assert(handle(c, doc, @"\uf703", kVK_RightArrow));
+    assert(doc.writes == writes && c.currentPage.selected == 1);
+    assert(handle(c, doc, @" ", kVK_Space));
+    assert([doc.body isEqual:@"你好跨国"] && !doc.mark.length);
+    doc.body = @"１２";
+    assert(!handle(c, doc, @".", kVK_ANSI_Period));
+    doc.body = @"你好";
+    assert(handle(c, doc, @".", kVK_ANSI_Period));
+    assert([doc.body isEqual:@"你好。"]);
+}
+
+static void testMenu(void) {
+    TestController *c = [TestController new];
+    NSMenu *menu = c.menu;
+    assert([menu.itemArray.firstObject.title isEqual:@"输入法设置…"]);
+    assert(menu.itemArray.firstObject.action == @selector(showPreferences:));
+    const NSUInteger expected[] = {1, 5, 6, 2, 3};
+    for (NSUInteger i = 0; i < 5; i++) {
+        NSMenuItem *item = [menu itemAtIndex:i];
+        requested = 0;
+        [c doCommandBySelector:item.action commandDictionary:@{kIMKCommandMenuItemName : item}];
+        assert(requested == expected[i]);
+    }
+}
+
+@interface TestPanel : MDPanelView
+@property NSInteger hovered;
+@property NSInteger redraws;
+@property NSRect dirty;
+@end
+@implementation TestPanel
+- (NSInteger)hit:(NSEvent *)event {
+    return self.hovered;
+}
+- (void)setNeedsDisplayInRect:(NSRect)rect {
+    [super setNeedsDisplayInRect:rect];
+    self.redraws++;
+    self.dirty = NSUnionRect(self.dirty, rect);
+}
+@end
+
+static void testHover(void) {
+    TestPanel *v = [TestPanel new];
+    Session *s = md_sample(0, 14, false);
+    assert(md_key(s, 'w', 0, 0) == MDReady);
+    md_accept(s);
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:0
+                                   windowNumber:0
+                                        context:nil
+                                    eventNumber:1
+                                     clickCount:0
+                                       pressure:0];
+    v.redraws = 0;
+    v.dirty = NSZeroRect;
+    v.hovered = 1;
+    [v mouseMoved:move];
+    assert(v.redraws == 1 && NSWidth(v.dirty) < NSWidth(v.bounds) && NSMinY(v.dirty) > 0);
+    [v mouseMoved:move];
+    assert(v.redraws == 1);
+    v.hovered = 2;
+    [v mouseMoved:move];
+    assert(v.redraws == 3 && NSWidth(v.dirty) < NSWidth(v.bounds));
+    [v mouseExited:move];
+    assert(v.redraws == 4);
+    md_free(s);
+}
+
+// InputMethodKit supplies global coordinates. Exercise both sides of a
+// caret and a secondary display with a negative origin.
+static void testStatusPlacement(void) {
+    NSSize size = NSMakeSize(232, 36);
+    for (int x = -1440; x <= 0; x += 1440) {
+        NSRect screen = NSMakeRect(x, 0, 1440, 800);
+        for (int y = 0; y <= 780; y += 20) {
+            NSRect caret = NSMakeRect(x + 1400, y, 1, 18);
+            NSRect popup = NSMakeRect(x + 1120, y < 100 ? y + 24 : y - 84, 320, 78);
+            NSRect bar = MDStatusFrame(screen, caret, popup, size);
+            assert(NSContainsRect(screen, bar));
+            assert(!NSIntersectsRect(bar, caret));
+            assert(!NSIntersectsRect(bar, popup));
+        }
+    }
+}
+
+static void testAccessibility(void) {
+    __block NSInteger choice = -1;
+    MDPanelView *v = [MDPanelView new];
+    v.choose = ^(NSInteger n) {
+        choice = n;
+    };
+    Session *s = md_sample(0, 14, false);
+    assert(md_key(s, 'w', 0, 0) == MDReady);
+    md_accept(s);
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    NSArray<NSAccessibilityElement *> *children = v.accessibilityChildren;
+    assert(children.count == 7 && [v.accessibilityLabel containsString:@"w"]);
+    assert([children[0].accessibilityLabel containsString:@"人"] && children[0].accessibilitySelected);
+    assert([children[1] accessibilityPerformPress] && choice == 1);
+    assert(![children[5] accessibilityPerformPress] && choice == 1);
+    assert([children[6] accessibilityPerformPress] && choice == -3);
+    assert(md_key(s, 'q', 0, 0) == MDReady);
+    md_accept(s);
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    assert(![children[1] accessibilityPerformPress] && choice == -3);
+    MDStatusView *bar = [[MDStatusView alloc] initWithFrame:NSMakeRect(0, 0, 232, 36)];
+    bar.activate = ^(NSUInteger n) {
+        choice = (NSInteger)n;
+    };
+    [bar update:s page:md_page(s)];
+    NSArray<NSAccessibilityElement *> *buttons = bar.accessibilityChildren;
+    assert(buttons.count == 5);
+    for (int i = 0; i < 5; i++) {
+        assert(buttons[i].accessibilityLabel.length > 0);
+        assert([buttons[i] accessibilityPerformPress] && choice == i);
+    }
+    md_free(s);
+}
+
+static int cmp(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+static void report(const char *name, uint64_t *times, int n) {
+    qsort(times, n, sizeof(uint64_t), cmp);
+    printf("%s  median %.2f us   p95 %.2f us   p99 %.2f us\n", name, times[n / 2] / 1e3,
+           times[95 * n / 100] / 1e3, times[99 * n / 100] / 1e3);
+    fflush(stdout);
+}
+static void benchmark(void) {
+    Session *s = md_sample(0, 14, false);
+    MDPanelView *v = [MDPanelView new];
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(1200, 650)];
+    [img lockFocusFlipped:YES];
+    const char *cases[] = {"wqvb khlg ", "nihao zhongguo ", "w=-=\033", ";1234567890.12\033"};
+    uint64_t times[5000];
+    for (int draw = 0; draw < 2; draw++) {
+        for (int i = 0; i < 4; i++) {
+            int t = 0;
+            const char *seq = cases[i];
+            for (int cycle = -8; t < (draw ? 700 : 4000); cycle++) {
+                for (const char *c = seq; *c; c++)
+                    @autoreleasepool {
+                        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                        if (md_key(s, *c, 0, 0) == MDReady) {
+                            (void)MDString(s, 0);
+                            (void)MDString(s, 1);
+                            md_accept(s);
+                            MDPage page = md_page(s);
+                            if (draw && page.visible) {
+                                v.frameSize = [v loadSession:s page:page limit:NSMakeSize(1200, 650)];
+                                [NSGraphicsContext saveGraphicsState];
+                                [v drawRect:v.bounds];
+                                [NSGraphicsContext restoreGraphicsState];
+                            }
+                        }
+                        if (cycle >= 0)
+                            times[t++] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+                    }
+            }
+            printf("draw=%d case=%d ", draw, i);
+            report("key", times, t);
+        }
+    }
+    [img unlockFocus];
+    md_free(s);
+}
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        if (argc > 1 && !strcmp(argv[1], "--bench"))
+            benchmark();
+        else if (argc > 1 && !strcmp(argv[1], "--gallery"))
+            MDGallery();
+        else {
+            testInput();
+            testMenu();
+            testHover();
+            testAccessibility();
+            testStatusPlacement();
+            puts("Native IMK composition and menu routing passed");
+        }
+    }
+    return 0;
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/windows", "crates/tsf", "crates/studio", "crates/macos"]
+members = ["crates/core", "crates/windows", "crates/tsf", "crates/studio", "crates/macos", "crates/profile"]
 resolver = "2"
 
 [workspace.package]
@@ -9,6 +9,7 @@ license = "MIT"
 rust-version = "1.89"
 
 [workspace.dependencies]
+modian-profile = { path = "crates/profile" }
 modian-core = { path = "crates/core" }
 modian-windows = { path = "crates/windows" }
 windows-core = "0.62.2"

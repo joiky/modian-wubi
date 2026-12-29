@@ -421,7 +421,7 @@ unsafe extern "system" fn on_message(
         if msg == WM_NCDESTROY {
             RemoveWindowSubclass(w, Some(on_message), id);
             WINDOW.store(0, Ordering::Release);
-        } else if message() != 0 && msg == message() && (1..=4).contains(&wp) && lp == 0 {
+        } else if message() != 0 && msg == message() && (1..=6).contains(&wp) && lp == 0 {
             REQUEST.store(wp as u32, Ordering::Release);
             if IsIconic(w) != 0 {
                 ShowWindow(w, SW_RESTORE);

@@ -1,21 +1,32 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod art;
+mod candidates;
 mod config;
 #[cfg(test)]
 mod gui_tests;
 mod library;
 mod pages;
+#[cfg(windows)]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
 mod platform;
 mod preferences;
 #[cfg(feature = "visual-tests")]
 mod screenshots;
+#[cfg(windows)]
 mod setup;
+#[cfg(target_os = "macos")]
+use platform::setup;
 mod skins;
 mod theme;
 mod trial;
 
 use config::Repository;
 use eframe::egui::*;
+#[cfg(target_os = "macos")]
+use modian_macos as host;
+#[cfg(windows)]
 use modian_windows as host;
 use pages::Page;
 use std::path::PathBuf;
@@ -31,7 +42,7 @@ struct App {
     error: bool,
     expert: Option<String>,
     license: Option<String>,
-    trial: Trial,
+    trial: Option<Trial>,
     system: setup::Status,
     words: library::Editor,
     quick: char,
@@ -42,7 +53,7 @@ impl App {
     fn new(root: PathBuf, page: Page) -> Self {
         let repo = Repository::open(root);
         Self {
-            trial: Trial::new(&repo.draft),
+            trial: None,
             repo,
             page,
             search: String::new(),
@@ -125,7 +136,11 @@ impl App {
                             self.repo.blocked.is_none() && self.expert.is_none(),
                             action("保存设置"),
                         )
-                        .on_hover_text("Ctrl + S")
+                        .on_hover_text(if cfg!(target_os = "macos") {
+                            "⌘ S"
+                        } else {
+                            "Ctrl + S"
+                        })
                         .clicked()
                     {
                         self.save()
@@ -152,7 +167,12 @@ impl App {
                             } else if dirty {
                                 "有未保存的更改".to_owned()
                             } else {
-                                "设置保存在这台电脑上".to_owned()
+                                if cfg!(windows) {
+                                    "已保存到本机     Ctrl + S 保存更改"
+                                } else {
+                                    "已保存到本机     ⌘ S 保存更改"
+                                }
+                                .to_owned()
                             }
                         });
                     let color = if self.repo.blocked.is_some() || self.error {
@@ -182,7 +202,7 @@ impl App {
             self.page.intro()
         };
         ui.horizontal(|ui| {
-            ui.label(title(heading, 23.));
+            ui.label(title(heading, 24.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.page != Page::Trial
                     && ui
@@ -195,6 +215,7 @@ impl App {
                 {
                     self.go(Page::Trial)
                 }
+                #[cfg(windows)]
                 if self.system != setup::Status::Installed && setup::PACKAGED {
                     let label = match self.system {
                         setup::Status::Upgrade(_) => "升级输入法",
@@ -208,7 +229,7 @@ impl App {
             });
         });
         ui.label(note(intro));
-        ui.add_space(5.);
+        ui.add_space(9.);
         if self.repo.blocked.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(danger(), "无法读取完整配置，已保护原文件。");
@@ -219,7 +240,7 @@ impl App {
         }
         let view = (
             self.page,
-            self.search.clone(),
+            self.search.trim(),
             self.expert.is_some(),
             self.license.is_some(),
         );
@@ -228,6 +249,7 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - 10.).max(100.));
+                ui.add_space(2.);
                 if searching {
                     self.prefs(ui)
                 } else {
@@ -255,7 +277,10 @@ impl App {
         theme::apply(ctx, &self.repo.draft.options);
         if self.capture.is_some() {
             self.capture_keys(ctx)
-        } else if self.expert.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S))
+        } else if self.expert.is_none()
+            && ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND, Key::S) || i.consume_key(Modifiers::CTRL, Key::S)
+            })
         {
             self.save()
         }
@@ -263,8 +288,8 @@ impl App {
         self.bottom(ctx);
         CentralPanel::default()
             .frame(Frame::new().fill(canvas()).inner_margin(Margin {
-                left: 26,
-                right: 17,
+                left: 28,
+                right: 19,
                 top: 20,
                 bottom: 0,
             }))
@@ -316,6 +341,8 @@ pub fn window_options() -> eframe::NativeOptions {
     }
 }
 fn show(code: u32, test: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    platform::init();
     if code != 0 && platform::reopen(code) {
         return Ok(());
     }
@@ -361,12 +388,15 @@ fn show(code: u32, test: bool) -> Result<(), String> {
 }
 fn run(arg: &str) -> Result<(), String> {
     match arg {
+        #[cfg(windows)]
         "--verify-package" => setup::verify(),
+        #[cfg(windows)]
         "--preflight" => setup::preflight(),
         "--verify-install" => {
             if setup::status() != setup::Status::Installed {
                 return Err("未完成安装。".into());
             }
+            #[cfg(windows)]
             setup::preflight()?;
             let repo = Repository::open(host::user_root().map_err(|e| e.to_string())?);
             if let Some(e) = repo.blocked {
@@ -374,8 +404,11 @@ fn run(arg: &str) -> Result<(), String> {
             }
             Ok(())
         }
+        #[cfg(windows)]
         "--machine-install" | "--machine-uninstall" => setup::machine(arg == "--machine-uninstall"),
+        #[cfg(windows)]
         "--uninstall" => setup::change(true).map(|_| ()),
+        #[cfg(windows)]
         "--enable" => {
             if setup::status() == setup::Status::Installed {
                 platform::enable(false)
@@ -387,6 +420,8 @@ fn run(arg: &str) -> Result<(), String> {
         "--dictionary" => show(2, false),
         "--trial" => show(3, false),
         "--guide" => show(4, false),
+        "--skins" => show(5, false),
+        "--panel" => show(6, false),
         #[cfg(feature = "visual-tests")]
         "--render-tests" => show(0, true),
         #[cfg(feature = "visual-tests")]
@@ -397,6 +432,7 @@ fn run(arg: &str) -> Result<(), String> {
     }
 }
 fn main() {
+    #[cfg(windows)]
     platform::init();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() > 1 {

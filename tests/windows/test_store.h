@@ -64,13 +64,17 @@ UINT checkModeMenu(ITfLangBarItemButton* button) {
     ComPtr<CapturedMenu> menu;
     menu.Attach(new CapturedMenu());
     OK(button->InitMenu(menu.Get()));
-    CHECK(menu->items.size()==8);
+    CHECK(menu->items.size()==10);
     CHECK(menu->items[0].second==L"输入法设置…");
     CHECK(menu->items[0].first==0x140001);
-    CHECK(menu->items[6].first==md::SwitchWidth);
-    CHECK(menu->items[7].first==md::SwitchPunctuation);
+    CHECK(menu->items[1].first==0x14000c && menu->items[1].second==L"皮肤与外观…");
+    CHECK(menu->items[2].first==0x14000d && menu->items[2].second==L"候选窗设置…");
+    CHECK(menu->items[3].first==0x140002 && menu->items[3].second==L"个人词库…");
+    CHECK(menu->items[4].first==0x140003 && menu->items[4].second==L"输入试打…");
+    CHECK(menu->items[8].first==md::SwitchWidth);
+    CHECK(menu->items[9].first==md::SwitchPunctuation);
     CHECK(button->OnMenuSelect(0xffffffff)==E_INVALIDARG);
-    std::cout<<"PASS input mode button, menu styles and eight distinct items\n";
+    std::cout<<"PASS input mode button, menu styles and ten distinct items\n";
     return menu->items[0].first;
 }
 

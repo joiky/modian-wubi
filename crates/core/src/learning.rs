@@ -110,6 +110,14 @@ fn tail(text: &str, n: usize) -> &str {
     &text[idx..]
 }
 impl Engine {
+    /// Reuse an already indexed history without retaining any typed text.
+    pub fn share_learning(&mut self, source: &Self) {
+        if self.options.table == source.options.table
+            && !Arc::ptr_eq(&self.learned, &source.learned)
+        {
+            self.learned = source.learned.clone();
+        }
+    }
     pub fn set_learned(&mut self, entries: Vec<Learning>) {
         let mut history = History {
             entries,
@@ -138,6 +146,13 @@ impl Engine {
         } else if self.interim.first() != Some(&change) {
             change.apply(Arc::make_mut(&mut self.interim));
         }
+    }
+    pub(super) fn has_rank_changes(&self, code: &str) -> bool {
+        self.options.mode != 2
+            && valid_code(code)
+            && (self.interim.iter().any(|r| r.code == code)
+                || (!self.learned.entries.is_empty()
+                    && self.learned.matching(code).next().is_some()))
     }
     pub(crate) fn filter(&mut self) {
         let o = &self.options;
@@ -188,7 +203,7 @@ impl Engine {
         }
         if o.traditional {
             for c in items.iter_mut().filter(|c| c.source != Source::Repeat) {
-                c.text = (self.services.traditional)(&c.text);
+                c.text = (self.services.traditional)(&c.text).into();
             }
         }
     }

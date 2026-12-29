@@ -11,14 +11,22 @@ path = "src/main.rs"
 
 [dependencies]
 modian-core.workspace = true
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+modian-macos = { path = "../macos" }
+encoding_rs = "0.8"
+ttf-parser = "0.25"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 modian-windows.workspace = true
 windows.workspace = true
 windows-sys.workspace = true
 sha2.workspace = true
 flate2.workspace = true
-eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
 
 [build-dependencies]

@@ -14,7 +14,7 @@ mod service;
 mod status;
 mod surface;
 mod ui;
-use modian_core::{Engine, Key, Options, Source, Stage};
+use modian_core::{Command, Engine, Key, Options, Stage};
 use modian_windows as host;
 use std::{
     cell::{Cell, RefCell},
@@ -67,38 +67,23 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 fn launch(page: host::Page) -> Result<()> {
     page.open().map_err(|_| Error::from_hresult(E_FAIL))
 }
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum Command {
-    Input(Key),
-    FinishSwitch,
-    Toggle,
-    Settings,
-    Dictionary,
-    Trial,
-    Scheme,
-    Script,
-    Width,
-    Marks,
-    Single,
-    Floating,
-}
-impl Command {
-    fn from_menu(id: u32) -> Option<Self> {
-        // Stable IDs from the original language bar, also used by TSF hosts.
-        Some(match id.checked_sub(0x140000)? {
-            0 => Self::Toggle,
-            1 => Self::Settings,
-            2 => Self::Dictionary,
-            3 => Self::Trial,
-            4 => Self::Scheme,
-            5 => Self::Script,
-            6 => Self::Width,
-            7 => Self::Marks,
-            8 => Self::Input(Key::Symbols),
-            9 => Self::Input(Key::Lookup),
-            10 => Self::Single,
-            11 => Self::Floating,
-            _ => return None,
-        })
-    }
+fn from_menu(id: u32) -> Option<Command> {
+    // Stable IDs from the original language bar, also used by TSF hosts.
+    Some(match id.checked_sub(0x140000)? {
+        0 => Command::Toggle,
+        1 => Command::Settings,
+        2 => Command::Dictionary,
+        3 => Command::Trial,
+        4 => Command::Scheme,
+        5 => Command::Script,
+        6 => Command::Width,
+        7 => Command::Marks,
+        8 => Command::Input(Key::Symbols),
+        9 => Command::Input(Key::Lookup),
+        10 => Command::Single,
+        11 => Command::Floating,
+        12 => Command::Skins,
+        13 => Command::PanelSettings,
+        _ => return None,
+    })
 }

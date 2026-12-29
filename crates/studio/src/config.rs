@@ -1,7 +1,7 @@
 //! The editor keeps a draft. Only a validated save or an explicitly confirmed
 //! restore can change the profile. An unrelated frequency update survives a save.
+use crate::host::store::{self, LEARN_FILES, LEARN_LIMIT, PROFILE};
 use modian_core::{Learning, MAX_ENTRIES, Options, PROFILE_LIMIT, valid_code, valid_entry};
-use modian_windows::store::{self, LEARN_FILES, LEARN_LIMIT, PROFILE};
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -9,6 +9,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 const FILES: [&str; 3] = [PROFILE, LEARN_FILES[0], LEARN_FILES[1]];
 const LIMITS: [usize; 3] = [PROFILE_LIMIT, LEARN_LIMIT, LEARN_LIMIT];
@@ -19,7 +20,9 @@ type Bytes = [Vec<u8>; 3];
 type Result<T> = std::result::Result<T, String>;
 
 fn error(e: io::Error) -> String {
-    if matches!(e.raw_os_error(), Some(32 | 33)) {
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+        || e.kind() == io::ErrorKind::ResourceBusy
+    {
         "词库正在由其他窗口更新，请稍后重试。".to_string()
     } else {
         e.to_string()
@@ -49,17 +52,34 @@ fn section<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
     Some((&text[..pos], &text[pos + marker.len()..]))
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(windows, derive(Default))]
 pub struct Data {
     pub options: Options,
     pub learning: [Vec<Learning>; 2],
+}
+#[cfg(target_os = "macos")]
+impl Default for Data {
+    fn default() -> Self {
+        Self {
+            options: Options {
+                key_settings: crate::host::SETTINGS_KEY,
+                ..Default::default()
+            },
+            learning: Default::default(),
+        }
+    }
 }
 impl Data {
     fn decode(data: [&[u8]; 3]) -> Result<Self> {
         if data.iter().zip(LIMITS).any(|(b, n)| b.len() > n) {
             return Err("设置或词库超过容量上限。".into());
         }
-        let options = store::read_options(data[0], true).map_err(error)?;
+        let options = if data[0].is_empty() {
+            Self::default().options
+        } else {
+            store::read_options(data[0], true).map_err(error)?
+        };
         let learning = [
             store::read_learning(data[1]).map_err(error)?,
             store::read_learning(data[2]).map_err(error)?,
@@ -243,6 +263,10 @@ impl Repository {
             done.push(i);
         }
         drop(guard);
+        #[cfg(all(target_os = "macos", not(test)))]
+        if changed.iter().any(|v| *v) {
+            crate::platform::saved();
+        }
         for i in done {
             raw[i] = std::mem::take(&mut encoded[i]);
         }
@@ -298,7 +322,7 @@ pub fn preset(expert: bool) -> Options {
         complete: !expert,
         phrase_hint: !expert,
         switch_side: if expert { 2 } else { 0 },
-        ..Default::default()
+        ..Data::default().options
     }
 }
 fn decode_text(bytes: &[u8]) -> Result<Cow<'_, str>> {
@@ -328,23 +352,30 @@ fn decode_text(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok(Cow::Borrowed(s));
     }
-    let mut out = vec![0u16; bytes.len()];
-    let n = unsafe {
-        MultiByteToWideChar(
-            54936,
-            MB_ERR_INVALID_CHARS,
-            bytes.as_ptr(),
-            bytes.len() as i32,
-            out.as_mut_ptr(),
-            out.len() as i32,
-        )
-    };
-    if n == 0 {
-        return Err("无法识别文本编码，请使用 UTF-8、UTF-16 或 GB18030。".into());
+    #[cfg(target_os = "macos")]
+    return encoding_rs::GB18030
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .ok_or_else(|| "无法识别文本编码，请使用 UTF-8、UTF-16 或 GB18030。".into());
+    #[cfg(windows)]
+    {
+        let mut out = vec![0u16; bytes.len()];
+        let n = unsafe {
+            MultiByteToWideChar(
+                54936,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                out.as_mut_ptr(),
+                out.len() as i32,
+            )
+        };
+        if n == 0 {
+            return Err("无法识别文本编码，请使用 UTF-8、UTF-16 或 GB18030。".into());
+        }
+        String::from_utf16(&out[..n as usize])
+            .map(Cow::Owned)
+            .map_err(|e| e.to_string())
     }
-    String::from_utf16(&out[..n as usize])
-        .map(Cow::Owned)
-        .map_err(|e| e.to_string())
 }
 pub type Words = Vec<(String, String)>;
 fn split_line(line: &str) -> Option<(String, String)> {
@@ -620,9 +651,11 @@ pub(crate) mod tests {
         assert_eq!(archive, b.backup().unwrap());
     }
 
+    #[cfg(windows)]
     #[test]
     fn failed_save_rolls_back_both_existing_and_missing_sections() {
         use std::os::windows::fs::OpenOptionsExt;
+        #[cfg(windows)]
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
         let dir = test_dir();
         let mut repo = Repository::open(dir.clone());

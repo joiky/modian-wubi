@@ -82,55 +82,8 @@ impl State {
         }
         if (control || shift) && vk < 256 {
             let chord = vk + (control as usize) * 256 + (shift as usize) * 512;
-            use Command::*;
-            if chord == o.key_settings {
-                return Some(Settings);
-            }
-            if chord == o.key_dictionary {
-                return Some(Dictionary);
-            }
-            if chord == o.key_language {
-                return Some(Toggle);
-            }
-            if chord == o.key_width && !composing {
-                return Some(Width);
-            }
-            if chord == o.key_punctuation && !composing {
-                return Some(Marks);
-            }
-            if chord == o.key_status {
-                return Some(Floating);
-            }
-            if self.chinese.get() {
-                if chord == o.key_scheme {
-                    return Some(Scheme);
-                }
-                if chord == o.key_script {
-                    return Some(Script);
-                }
-                if chord == o.key_single {
-                    return Some(Single);
-                }
-                if chord == o.key_symbols {
-                    return Some(Input(Key::Symbols));
-                }
-                if chord == o.key_rare {
-                    return Some(Input(Key::ShowRare));
-                }
-                if chord == o.key_lookup {
-                    return Some(if e.recent().is_empty() && !composing {
-                        Dictionary
-                    } else {
-                        Input(Key::Lookup)
-                    });
-                }
-                if chord == o.key_add {
-                    return Some(if e.recent().chars().count() < 2 {
-                        Dictionary
-                    } else {
-                        Input(Key::Add)
-                    });
-                }
+            if let Some(c) = e.shortcut(chord, self.chinese.get(), composing) {
+                return Some(c);
             }
         }
         if control {
@@ -200,15 +153,7 @@ impl State {
                 keys.right.set(right);
                 let valid = !system_chord() && !held(CTRL) && edit::accepts(ctx);
                 let e = self.engine.borrow();
-                let o = e.options();
-                let side = o.switch_side == 0 || o.switch_side == if right { 2 } else { 1 };
-                keys.shift.set(
-                    valid
-                        && (o.shift_switch && side
-                            || (o.shift_pick
-                                && !e.list().is_empty()
-                                && e.stage() != Stage::English)),
-                );
+                keys.shift.set(valid && e.shift_tap(right).is_some());
             }
             return false;
         }
@@ -241,20 +186,10 @@ impl State {
         let used =
             keys.shift.get() && !held(CTRL) && !system_chord() && ctx.is_some_and(edit::accepts);
         if apply && keys.shift.replace(false) && used {
-            let pick = {
-                let e = self.engine.borrow();
-                e.options().shift_pick && !e.list().is_empty() && e.stage() != Stage::English
-            };
-            let c = if pick {
-                Command::Input(if keys.right.get() {
-                    Key::Third
-                } else {
-                    Key::Second
-                })
-            } else {
-                Command::Toggle
-            };
-            let _ = self.command(c);
+            let c = self.engine.borrow().shift_tap(keys.right.get());
+            if let Some(c) = c {
+                let _ = self.command(c);
+            }
         }
         used
     }

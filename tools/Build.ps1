@@ -34,8 +34,8 @@ try {
     }
     & "$PSScriptRoot\Notices.ps1" -Destination (Join-Path $payload 'NOTICE.txt') -Offline:$Offline
     if (!$SkipChecks) {
-        Invoke-CheckedCargo test -p modian-core -p modian-windows -p modian-tsf --target $native @flags
-        Invoke-CheckedCargo test -p modian-core -p modian-windows -p modian-tsf --target $wow @flags
+        Invoke-CheckedCargo test -p modian-core -p modian-profile -p modian-windows -p modian-tsf --target $native @flags
+        Invoke-CheckedCargo test -p modian-core -p modian-profile -p modian-windows -p modian-tsf --target $wow @flags
         & "$PSScriptRoot\Test-Windows.ps1" -CompileOnly
         foreach ($key in 'x64','x86') {
             Push-Location (Join-Path $root "build\abi\$key")

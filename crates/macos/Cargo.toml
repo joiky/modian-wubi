@@ -6,7 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 modian-core.workspace = true
+modian-profile.workspace = true
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[features]
+samples = []
