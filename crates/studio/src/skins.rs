@@ -82,7 +82,15 @@ pub fn candidate(
     } else {
         vec2(5., 2.)
     };
+    // A vertical list stacks *choices*. Never wrap the number, word or
+    // hint within a choice. Long words in narrow columns keep an ellipsis.
+    let vertical = ui.layout().main_dir == Direction::TopDown;
     let item = Button::new(label.color(fg))
+        .wrap_mode(if vertical {
+            TextWrapMode::Truncate
+        } else {
+            TextWrapMode::Extend
+        })
         .corner_radius(radius)
         .fill(bg)
         .stroke(stroke)
@@ -171,7 +179,7 @@ pub fn preview(ui: &mut Ui, o: &Options) -> bool {
                         } else {
                             Layout::left_to_right(Align::Center)
                         };
-                        ui.allocate_ui_with_layout(vec2(0., 0.), layout, |ui| {
+                        ui.with_layout(layout, |ui| {
                             for (i, word) in words.iter().enumerate() {
                                 let text = if o.show_number {
                                     format!("{} {word}", i + 1)
@@ -386,24 +394,44 @@ fn sample(ui: &mut Ui, size: Vec2, o: &Options) -> Response {
     if with_status {
         draw_status(&p, r, o);
     }
-    let right = (left + 161.).min(r.right() - 13.);
-    p.text(
-        pos2(right, y - 14.),
-        Align2::RIGHT_CENTER,
-        "五笔",
-        FontId::proportional(12.),
-        muted(),
-    );
-    let area = Rect::from_min_max(
-        pos2(left - 3., y + 1.),
-        pos2(r.right() - 8., r.bottom() - 4.),
-    );
-    let mut row = ui.new_child(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    row.spacing_mut().item_spacing.x = 3.;
+    let (area, layout) = if o.vertical {
+        p.text(
+            pos2(left, y + 10.),
+            Align2::LEFT_CENTER,
+            "五笔",
+            FontId::proportional(12.),
+            muted(),
+        );
+        let height = if o.compact { 68. } else { 86. };
+        let x = left + 66.;
+        let right = if with_status {
+            r.right() - 162.
+        } else {
+            r.right() - 8.
+        };
+        (
+            Rect::from_min_max(pos2(x, y - height / 2.), pos2(right, y + height / 2.)),
+            Layout::top_down(Align::Min),
+        )
+    } else {
+        let right = (left + 161.).min(r.right() - 13.);
+        p.text(
+            pos2(right, y - 14.),
+            Align2::RIGHT_CENTER,
+            "五笔",
+            FontId::proportional(12.),
+            muted(),
+        );
+        (
+            Rect::from_min_max(
+                pos2(left - 3., y + 1.),
+                pos2(r.right() - 8., r.bottom() - 4.),
+            ),
+            Layout::left_to_right(Align::Center),
+        )
+    };
+    let mut row = ui.new_child(UiBuilder::new().max_rect(area).layout(layout));
+    row.spacing_mut().item_spacing = vec2(3., 1.);
     row.set_clip_rect(r.intersect(ui.clip_rect()));
     for (i, text) in ["中国", "跨国", "跑车"].iter().enumerate() {
         let label = if o.show_number {
@@ -429,11 +457,15 @@ impl App {
         let size = vec2(w, (w * 0.37).clamp(73., 91.));
         ui.spacing_mut().item_spacing = Vec2::splat(space);
         let mut tiles = Vec::with_capacity(SKINS.len());
+        let mut first_size = size;
+        if o.vertical {
+            first_size.y = size.y.max(if o.compact { 81. } else { 99. });
+        }
         let jump = ui
             .horizontal(|ui| {
-                tiles.push(tile(ui, 0, o, size));
+                tiles.push(tile(ui, 0, o, first_size));
                 let width = (columns - 1) as f32 * (w + space) - space;
-                sample(ui, vec2(width, size.y), o).clicked()
+                sample(ui, vec2(width, first_size.y), o).clicked()
             })
             .inner;
         for first in (1..SKINS.len()).step_by(columns) {

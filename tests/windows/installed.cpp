@@ -27,7 +27,7 @@ void checkProfile(ITfInputProcessorProfileMgr* profiles,bool required) {
         CHECK(p.dwFlags&TF_IPP_FLAG_ENABLED);
         ComPtr<ITfTextInputProcessorEx> instance;
         OK(CoCreateInstance(md::ServiceId,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&instance)));
-        HMODULE h=GetModuleHandleW(L"ModianWubi.2.0.1.dll");
+        HMODULE h=GetModuleHandleW(L"ModianWubi.2.0.2.dll");
         CHECK(h);
         ComPtr<ITfFnConfigure> config;
         OK(instance.As(&config));

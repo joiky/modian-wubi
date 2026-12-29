@@ -104,11 +104,7 @@ impl Panel {
     }
     pub fn close(&self) {
         self.dismiss();
-        let w = self.handle.get();
-        if !w.is_null() {
-            access::disconnect(w);
-            self.destroy()
-        }
+        self.destroy();
         self.owner.take();
         self.fonts.take();
         self.touch.reset();
@@ -260,6 +256,17 @@ impl Surface for Panel {
         &self.handle
     }
     fn proc(&self, w: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
+        if msg == WM_DESTROY {
+            // The host can destroy an owned popup independently of close().
+            // Drop its snapshot before UIA removes the HWND mapping, so a
+            // re-entrant WM_GETOBJECT cannot republish the destroyed panel.
+            if self.handle.get() == w {
+                self.frame.take();
+                self.hover.take();
+            }
+            access::disconnect(w);
+            return None;
+        }
         if matches!(msg, WM_NCDESTROY | WM_DISPLAYCHANGE) {
             self.buffer.clear();
             if msg == WM_NCDESTROY {

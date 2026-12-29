@@ -273,6 +273,56 @@ fn candidate_skin_previews() {
 }
 
 #[test]
+fn vertical_candidates_stack_rows_without_changing_word_width() {
+    let mut canvas = Canvas::new();
+    let dir = env::var_os("MODIAN_PREVIEW_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    for dpi in [96, 168] {
+        for (size, compact, numbered) in [(14, true, true), (12, true, false), (36, false, true)] {
+            for code in ["khlg", "kkkk"] {
+                let horizontal = Options {
+                    font_size: size,
+                    compact,
+                    show_number: numbered,
+                    theme: 1,
+                    ..Options::default()
+                };
+                let origin = layout(canvas.dc, &sample(horizontal.clone(), code), dpi);
+                let vertical = Options {
+                    vertical: true,
+                    ..horizontal
+                };
+                let frame = layout(canvas.dc, &sample(vertical, code), dpi);
+                assert!(frame.items.len() >= 3);
+                for (a, b) in origin.items.iter().zip(&frame.items) {
+                    assert_eq!((&a.word, a.word_width), (&b.word, b.word_width));
+                    assert_eq!(a.area.bottom - a.area.top, b.area.bottom - b.area.top);
+                    let (bounds, _) = frame.text_bounds(b);
+                    assert!(bounds.right - bounds.left >= b.word_width);
+                }
+                for pair in frame.items.windows(2) {
+                    assert_eq!(pair[0].area.left, pair[1].area.left);
+                    assert!(pair[0].area.bottom < pair[1].area.top);
+                }
+                let pixels = canvas.render(&frame, None);
+                if code == "khlg"
+                    && size == 14
+                    && let Some(path) = &dir
+                {
+                    fs::create_dir_all(path).unwrap();
+                    fs::write(
+                        path.join(format!("vertical-{dpi}.bmp")),
+                        bmp(&frame, &pixels),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn short_code_and_paged_candidates_fit() {
     let mut canvas = Canvas::new();
     for dpi in [96, 168] {

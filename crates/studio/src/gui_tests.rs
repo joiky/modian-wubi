@@ -98,6 +98,157 @@ impl Harness {
     }
 }
 
+/// Stacking the choices must never stack the characters of a choice.
+/// Inspect the laid-out text, not just the option or a screenshot's size.
+fn candidate_rects(output: &FullOutput, labels: &[&str]) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    for label in labels {
+        let (text, clip) = output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let Shape::Text(t) = &s.shape
+                    && t.galley.text() == *label
+                {
+                    return Some((t, s.clip_rect));
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("missing choice {label:?}"));
+        assert_eq!(text.galley.rows.len(), 1, "split choice {label:?}");
+        assert!(!text.galley.elided, "truncated short choice {label:?}");
+        let rect = text.galley.rect.translate(text.pos.to_vec2());
+        assert!(
+            clip.expand(1.).contains_rect(rect),
+            "clipped choice {label:?}"
+        );
+        rects.push(rect);
+    }
+    rects
+}
+
+#[test]
+fn vertical_preview_stacks_complete_words() {
+    let dir = test_dir();
+    for size in [vec2(960., 736.), vec2(770., 540.)] {
+        let mut h = Harness::new(&dir, size);
+        h.click("候选窗");
+        for (font_size, compact, numbered) in
+            [(14, true, true), (12, false, false), (36, false, true)]
+        {
+            let o = &mut h.app.repo.draft.options;
+            o.font_size = font_size;
+            o.compact = compact;
+            o.vertical = true;
+            o.show_number = numbered;
+            h.paint(vec![]);
+            h.paint(vec![]);
+            let labels = if numbered {
+                ["1 中国", "2 跨国", "3 跑车"]
+            } else {
+                ["中国", "跨国", "跑车"]
+            };
+            let rects = candidate_rects(&h.output, &labels);
+            for pair in rects.windows(2) {
+                assert!(pair[0].bottom() <= pair[1].top());
+                assert!((pair[0].left() - pair[1].left()).abs() < 1.);
+            }
+        }
+        let o = &mut h.app.repo.draft.options;
+        o.font_size = 14;
+        o.compact = true;
+        o.vertical = false;
+        h.paint(vec![]);
+        let rects = candidate_rects(&h.output, &["1 中国", "2 跨国", "3 跑车"]);
+        for pair in rects.windows(2) {
+            assert!(pair[0].right() <= pair[1].left());
+            assert!((pair[0].top() - pair[1].top()).abs() < 1.);
+        }
+    }
+}
+
+#[test]
+fn vertical_trial_keeps_words_horizontal_and_clickable() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(770., 540.));
+    let o = &mut h.app.repo.draft.options;
+    o.vertical = true;
+    o.show_number = true;
+    o.mouse_select = true;
+    h.click("输入试打");
+    h.paint(vec![Event::Text("khlg".into())]);
+    h.paint(vec![]);
+    let rects = candidate_rects(&h.output, &["1  中国", "2  跨国", "3  跑车"]);
+    for pair in rects.windows(2) {
+        assert!(pair[0].bottom() <= pair[1].top());
+        assert!((pair[0].left() - pair[1].left()).abs() < 1.);
+    }
+    h.click_at(rects[1].center());
+    h.position("跨国");
+}
+
+#[test]
+fn vertical_skin_gallery_shows_one_choice_per_line() {
+    let dir = test_dir();
+    for size in [vec2(960., 736.), vec2(770., 540.)] {
+        let mut h = Harness::new(&dir, size);
+        h.app.repo.draft.options.vertical = true;
+        h.click("皮肤与外观");
+        for compact in [true, false] {
+            h.app.repo.draft.options.compact = compact;
+            h.paint(vec![]);
+            let rects = candidate_rects(&h.output, &["1 中国", "2 跨国", "3 跑车"]);
+            for pair in rects.windows(2) {
+                assert!(pair[0].bottom() <= pair[1].top());
+                assert!((pair[0].left() - pair[1].left()).abs() < 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn vertical_long_choice_uses_one_line_in_a_narrow_column() {
+    let ctx = Context::default();
+    theme::fonts(&ctx).unwrap();
+    let o = modian_core::Options {
+        vertical: true,
+        ..Default::default()
+    };
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(171., 160.))),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let space = ui.available_width();
+            assert!(space <= 171.);
+            let item = crate::skins::candidate(
+                ui,
+                &o,
+                "1  一段很长的多字候选词和编码提示  abcdefg",
+                true,
+                22.,
+                true,
+            );
+            assert!(
+                item.rect.width() <= space + 1.,
+                "width {} for available {space}",
+                item.rect.width()
+            );
+        });
+    });
+    let text = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Text(t) if t.galley.text().starts_with("1  一段") => Some(&t.galley),
+            _ => None,
+        })
+        .expect("long candidate");
+    assert_eq!(text.rows.len(), 1);
+    assert!(text.elided);
+}
+
 #[test]
 fn gallery_click_navigation_undo_save_and_reload() {
     let dir = test_dir();

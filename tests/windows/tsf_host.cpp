@@ -4,6 +4,33 @@
 #include <filesystem>
 #include <UIAutomation.h>
 namespace {
+// Real WS_POPUP windows must never flash over the user's work. Bind the
+// test thread to its own non-interactive desktop before COM or HWND creation.
+// Do not switch the visible desktop or fall back to it on failure.
+class TestDesktop {
+    HDESK original_=GetThreadDesktop(GetCurrentThreadId());
+    HDESK desktop_=nullptr;
+public:
+    TestDesktop() {
+        auto name=L"ModianWubi.Test."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
+        constexpr DWORD access=DESKTOP_CREATEWINDOW|DESKTOP_CREATEMENU|DESKTOP_READOBJECTS|
+                               DESKTOP_WRITEOBJECTS|DESKTOP_ENUMERATE;
+        if (!original_) throw std::runtime_error("GetThreadDesktop failed");
+        desktop_=CreateDesktopW(name.c_str(),nullptr,nullptr,0,access,nullptr);
+        if (!desktop_ || !SetThreadDesktop(desktop_)) {
+            auto error=GetLastError();
+            if (desktop_) CloseDesktop(desktop_);
+            throw std::runtime_error("Test desktop unavailable, Win32 "+std::to_string(error));
+        }
+        std::cout<<"TSF test desktop isolated\n";
+    }
+    ~TestDesktop() {
+        SetThreadDesktop(original_);
+        CloseDesktop(desktop_);
+    }
+    TestDesktop(const TestDesktop&)=delete;
+    TestDesktop& operator=(const TestDesktop&)=delete;
+};
 // TF_TMAE_NOACTIVATETIP keeps system IMEs inactive. Windows rejects the
 // foreground key and provider subscriptions of an isolated, unregistered DLL.
 // Scope those two sinks to this test thread. The installed probe tests their
@@ -99,12 +126,13 @@ void save(HWND hwnd,const std::filesystem::path& destination) {
 }
 using CreateClass=HRESULT(WINAPI*)(REFCLSID,REFIID,void**);
 using CanUnload=HRESULT(WINAPI*)();
-void test(HMODULE dll,bool stress) {
+void test(HMODULE dll,CanUnload unload,bool stress) {
     auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
     CHECK(create);
     CHECK(GetProcAddress(dll,"DllRegisterServer") && GetProcAddress(dll,"DllUnregisterServer"));
     ComPtr<IClassFactory> factory;
     OK(create(md::ServiceId,IID_PPV_ARGS(&factory)));
+    CHECK(unload()==S_FALSE);
     ComPtr<ITfTextInputProcessorEx> tip;
     OK(factory->CreateInstance(nullptr,IID_PPV_ARGS(&tip)));
     ComPtr<ITfTextInputProcessor> base;
@@ -161,7 +189,14 @@ void test(HMODULE dll,bool stress) {
         SysFreeString(caption);
     }
     OK(key->OnSetFocus(TRUE));
-    auto simulate=[&](UINT vk,bool expected=true,bool wait=true) {
+    // Pumping Windows messages can import desktop modifier changes. Define
+    // the state of each synthetic key on this test thread, just like chord().
+    auto plainKeys=[]() {
+        BYTE state[256]{};
+        if (!SetKeyboardState(state)) throw std::runtime_error("SetKeyboardState failed");
+    };
+    auto simulate=[&](UINT vk,bool expected=true,bool wait=true,bool chord=false) {
+        if (!chord) plainKeys();
         BOOL eaten=FALSE;
         OK(key->OnTestKeyDown(ctx.Get(),vk,0,&eaten));
         if (!!eaten!=expected) std::cerr<<"vk "<<vk<<" test-eaten "<<eaten<<" expected "<<expected<<"\n";
@@ -282,6 +317,7 @@ void test(HMODULE dll,bool stress) {
     simulate(VK_OEM_1);simulate(VK_OEM_1);
     CHECK(host->doc==L"、abc/xyz跨国；");
     auto shiftTap=[&]() {
+        plainKeys();
         BOOL eaten=FALSE;
         OK(key->OnTestKeyDown(ctx.Get(),VK_SHIFT,0x360001,&eaten));
         CHECK(!eaten);
@@ -362,7 +398,7 @@ void test(HMODULE dll,bool stress) {
                 if (shift) {
                     OK(key->OnTestKeyDown(ctx.Get(),VK_SHIFT,0x2a0001,&used));CHECK(!used);
                 }
-                if (run) simulate(vk,true,false);
+                if (run) simulate(vk,true,false,true);
                 else {OK(key->OnTestKeyDown(ctx.Get(),vk,1,&used));CHECK(used);}
                 if (shift) {
                     OK(key->OnTestKeyUp(ctx.Get(),VK_SHIFT,0xc02a0001,&used));CHECK(!used);
@@ -593,6 +629,7 @@ void test(HMODULE dll,bool stress) {
     simulate('V',true,false);
     Sleep(1280);
     auto expectPass=[&](UINT vk) {
+        plainKeys();
         BOOL used=TRUE;
         OK(key->OnTestKeyDown(ctx.Get(),vk,0,&used));
         if (used) OK(key->OnKeyDown(ctx.Get(),vk,0,&used));
@@ -683,6 +720,18 @@ void test(HMODULE dll,bool stress) {
     host->drain();
     CHECK(host->popup()==window);
     simulate(VK_ESCAPE);
+    // A host may destroy an owned popup independently of TSF. The next
+    // keystroke should reopen it without discarding the inline composition.
+    type("KH");
+    window=host->popup();
+    CHECK(window && DestroyWindow(window));
+    CHECK(!IsWindow(window));
+    type("LG");
+    window=host->popup();
+    CHECK(window && host->doc.ends_with(L"khlg"));
+    type(" ");
+    CHECK(host->doc.ends_with(L"中国") && !host->popup());
+    std::cout<<"PASS host-initiated popup destruction and recreation\n";
     OK(key->OnSetFocus(FALSE));
     CHECK(!IsWindow(window));
     // Cycle the real popup through a new focus, a deferred grant and a
@@ -742,14 +791,25 @@ void test(HMODULE dll,bool stress) {
 int wmain(int argc, wchar_t** argv) try {
     const bool stress=argc==3 && std::wstring_view(argv[2])==L"--stress";
     if (argc!=2 && !stress) return 2;
+    TestDesktop desktop;
     OK(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
     auto dll=LoadLibraryExW(argv[1],nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     CHECK(dll);
     auto unload=reinterpret_cast<CanUnload>(reinterpret_cast<void*>(GetProcAddress(dll,"DllCanUnloadNow")));
     CHECK(unload && unload()==S_OK);
-    test(dll,stress);
+    test(dll,unload,stress);
     CoUninitialize();
-    CHECK(unload()==S_OK);
+    // A UI Automation listener can retain the final immutable selection
+    // snapshot briefly after the HWND is gone. A live reference must keep
+    // the DLL loaded. This wait is test-only, never on the input path.
+    const auto start=GetTickCount64();
+    auto status=unload();
+    while (status==S_FALSE && GetTickCount64()-start<2000) {
+        Sleep(10);
+        status=unload();
+    }
+    CHECK(status==S_OK);
+    std::cout<<"DLL ready for unload after "<<GetTickCount64()-start<<" ms\n";
     FreeLibrary(dll);
     std::cout<<"PASS "<<checks<<" Windows TSF integration checks\n";
     return 0;

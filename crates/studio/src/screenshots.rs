@@ -6,7 +6,8 @@ use crate::{
 };
 use modian_core::appearance::SKINS;
 const NORMAL: usize = PAGES.len() * 2;
-const SHOTS: usize = NORMAL + SKINS.len() * 2 + 4;
+const VERTICAL: usize = NORMAL + SKINS.len() * 2 + 4;
+const SHOTS: usize = VERTICAL + 4;
 use eframe::{egui::*, icon_data::IconDataExt};
 use std::{fs, path::PathBuf};
 pub struct Screens {
@@ -60,15 +61,19 @@ impl Screens {
                         },
                         PAGES[self.index % PAGES.len()]
                     )
-                } else if self.index < SHOTS - 4 {
+                } else if self.index < VERTICAL - 4 {
                     let i = self.index - NORMAL;
                     format!(
                         "Skin-{:02}-{}.png",
                         i / 2,
                         if i % 2 == 1 { "dark" } else { "light" }
                     )
-                } else {
+                } else if self.index < VERTICAL {
                     format!("Dark-{:?}.png", app.page)
+                } else if self.index == SHOTS - 1 {
+                    "Vertical-Large.png".into()
+                } else {
+                    format!("Vertical-{:?}.png", app.page)
                 }),
                 data.to_png_bytes().unwrap(),
             )
@@ -87,16 +92,31 @@ impl Screens {
                 if self.index == NORMAL {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(960., 736.)));
                 }
-                if self.index < SHOTS - 4 {
+                if self.index < VERTICAL - 4 {
                     let i = self.index - NORMAL;
                     app.repo.draft.options.skin = i / 2;
                     app.repo.draft.options.theme = 1 + i % 2;
                     app.go(Page::Skins);
-                } else {
+                } else if self.index < VERTICAL {
                     app.repo.draft.options.skin = 5;
                     app.repo.draft.options.theme = 2;
                     app.go([Page::Main, Page::Trial, Page::Marks, Page::Panel]
-                        [self.index - (SHOTS - 4)]);
+                        [self.index - (VERTICAL - 4)]);
+                    if app.page == Page::Trial {
+                        app.trial.demo()
+                    }
+                } else {
+                    let index = self.index - VERTICAL;
+                    if index == 3 {
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(770., 540.)));
+                    }
+                    let o = &mut app.repo.draft.options;
+                    o.skin = 0;
+                    o.theme = 1;
+                    o.vertical = true;
+                    o.font_size = if index == 3 { 36 } else { 14 };
+                    o.compact = index != 3;
+                    app.go([Page::Panel, Page::Trial, Page::Skins, Page::Panel][index]);
                     if app.page == Page::Trial {
                         app.trial.demo()
                     }

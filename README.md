@@ -2,7 +2,7 @@
 
 墨点五笔是为 Windows 11 开发的开源中文输入法，默认使用极点 86 码表，支持五笔 98、五笔拼音混输和纯拼音。输入核心、Windows 文本服务、候选窗、设置和安装程序使用 Rust 编写。输入和词库查询都在本机完成。
 
-**2.0.1** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。当前没有这两个系统或 Windows ARM64 的安装包。
+**2.0.2** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。当前没有这两个系统或 Windows ARM64 的安装包。
 
 [设置与操作](docs/settings.md) · [皮肤预览](docs/settings.md#皮肤与外观) · [性能对比](docs/performance.md) · [架构与数据来源](docs/design.md) · [本机验证](docs/validation.md) · [开源许可](LICENSE)
 
@@ -39,7 +39,11 @@
 
 默认使用 14 px 紧凑布局，跟随系统缩放。下图由 Windows 原生候选窗绘制代码在 96 DPI 下生成，输入编码为 `khlg`。
 
-![中国、跨国、跑车三个候选](docs/candidate.png)
+| 横向排列 | 纵向排列 |
+| --- | --- |
+| ![横排的中国、跨国、跑车](docs/candidate.png) | ![纵排时每个词依然横排](docs/vertical.png) |
+
+打开「候选窗」里的「纵向排列」，每行显示一个候选。序号和文字保持同一行，词内始终从左往右读。
 
 候选字号、排列、字体、跟随位置都可以在「候选窗」调整。[查看全部明暗候选样式](docs/candidates.png)。宿主应用推迟授予写入权限时，服务按顺序处理短时间内输入的按键，按 Esc 或切换焦点可使未完成的请求失效。[编辑会话和恢复机制](docs/design.md#延迟编辑与恢复)说明了限制。
 
@@ -57,7 +61,7 @@ Get-FileHash -Algorithm SHA256 .\dist\ModianWubi.exe
 
 首次构建需要 Cargo 获取锁定的依赖，码表已随源码提供。依赖缓存完整后可运行 `.\tools\Build.ps1 -Offline`。脚本在本地构建两套 DLL，运行核心、TSF 和设置测试，收集许可文本并生成单文件安装程序与 `SHA256SUMS.txt`。构建不会自动启用输入法。
 
-要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.1-full.zip`。
+要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.2-full.zip`。
 
 只运行跨平台输入核心时，在仓库根目录执行以下命令。
 

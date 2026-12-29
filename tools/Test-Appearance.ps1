@@ -74,6 +74,15 @@ try {
     $generated=@(Get-ChildItem -LiteralPath $native -Filter 'skin-*.bmp' | Where-Object {$_.LastWriteTime -ge $start})
     if($names.Count -lt 10 -or $generated.Count -ne $names.Count*2){throw 'Incomplete native previews'}
     New-PreviewTable $names
+    foreach($dpi in 96,168) {
+        $v=Join-Path $native "vertical-$dpi.bmp"
+        if((Get-Item -LiteralPath $v).LastWriteTime -lt $start){throw "Stale candidate image $v"}
+        $view=[Drawing.Image]::FromFile($v)
+        try{
+            if($view.Height -lt 90 -or $view.Width -lt 100){throw "Invalid vertical panel for $dpi DPI"}
+            if($dpi -eq 96){$view.Save((Join-Path $dir 'vertical.png'),[Drawing.Imaging.ImageFormat]::Png)}
+        } finally {$view.Dispose()}
+    }
 
     cargo build -p modian-studio @flags --features visual-tests
     if($LASTEXITCODE){throw 'Cannot build the graphics test'}
@@ -83,7 +92,7 @@ try {
     $job.Refresh()
     if($job.ExitCode -ne 0){throw "Studio exited $($job.ExitCode), see $dir\studio.log"}
     $files=@(Get-ChildItem -LiteralPath $screens -Filter '*.png' | Where-Object {$_.LastWriteTime -ge $start})
-    $expected=2*14+2*$names.Count+4
+    $expected=2*14+2*$names.Count+8
     if($files.Count -ne $expected){throw "Incomplete graphics test: $($files.Count)/$expected"}
     foreach($file in $files) {
         $view=[Drawing.Image]::FromFile($file.FullName)
@@ -94,7 +103,7 @@ try {
     "Studio screenshots: $($files.Count) in $screens"
     if($UpdateDocs){
         $dest=Join-Path $root 'docs'
-        foreach($f in 'candidate.png','candidates.png'){
+        foreach($f in 'candidate.png','candidates.png','vertical.png'){
             Copy-Item -LiteralPath (Join-Path $dir $f) -Destination (Join-Path $dest $f)
         }
         $copies=@{'Main'='settings';'Trial'='preview';'Marks'='punctuation';'Skins'='skins';'Skin-05-dark'='night'}
