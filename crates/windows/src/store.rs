@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION},
     Storage::FileSystem::*,
 };
 
@@ -33,6 +33,27 @@ fn sharing_violation(error: &io::Error) -> bool {
         error.raw_os_error().map(|n| n as u32),
         Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
     )
+}
+// Windows may report ACCESS_DENIED instead of a sharing violation during
+// rapid replacements. Only defer a failed rename if the existing file is
+// regular, writable and permits a normal delete-access handle (or is busy).
+// Opening the handle does not modify the file or override a sharing lock.
+fn busy_target(path: &Path, error: &io::Error) -> bool {
+    if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32)
+        || !fs::symlink_metadata(path)
+            .is_ok_and(|m| m.is_file() && safe(&m) && !m.permissions().readonly())
+    {
+        return false;
+    }
+    match OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(_) => true,
+        Err(e) => sharing_violation(&e),
+    }
 }
 pub fn regular(p: &Path) -> io::Result<bool> {
     let m = fs::symlink_metadata(p)?;
@@ -100,11 +121,14 @@ pub fn optional(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // The editor can briefly back off on contention. The input service below
     // only yields its current timeslice and defers busy batches instead.
-    replace_file(path, bytes, || {
-        std::thread::sleep(std::time::Duration::from_millis(2))
-    })
+    replace_file(path, bytes, Writer::Editor)
 }
-fn replace_file(path: &Path, bytes: &[u8], on_retry: fn()) -> io::Result<()> {
+#[derive(Clone, Copy)]
+enum Writer {
+    Editor,
+    Input,
+}
+fn replace_file(path: &Path, bytes: &[u8], writer: Writer) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("路径无效"))?;
     if !directory(dir)? {
         return Err(io::Error::other("目标目录不是普通目录"));
@@ -157,10 +181,16 @@ fn replace_file(path: &Path, bytes: &[u8], on_retry: fn()) -> io::Result<()> {
             if retries == 3
                 || (err.kind() != io::ErrorKind::PermissionDenied && !sharing_violation(&err))
             {
+                if matches!(writer, Writer::Input) && busy_target(path, &err) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 return Err(err);
             }
             retries += 1;
-            on_retry();
+            match writer {
+                Writer::Editor => std::thread::sleep(std::time::Duration::from_millis(2)),
+                Writer::Input => std::thread::yield_now(),
+            }
         }
     })();
     drop(f);
@@ -247,7 +277,7 @@ fn merge_learning<'a>(
     if changed && !(raw.is_empty() && entries.is_empty()) {
         let encoded = encode_learning(&entries)?;
         if encoded != raw {
-            replace_file(path, &encoded, std::thread::yield_now)?;
+            replace_file(path, &encoded, Writer::Input)?;
         }
     }
     Ok(entries)
@@ -317,13 +347,13 @@ impl ProfileStore {
                 Ok(rows)
             }
             Err(e)
-                if sharing_violation(&e)
+                if (sharing_violation(&e) || e.kind() == io::ErrorKind::WouldBlock)
                     && pending.len() + updates.len() <= MAX_PENDING
                     && updates.iter().all(|c| {
                         matches!(c.action, 'P' | 'A' | 'H' | 'R') && valid_entry(&c.code, &c.word)
                     }) =>
             {
-                // Retry only transient sharing violations. Never wait in the input
+                // Retry only busy file operations. Never wait in the input
                 // thread or replay a successful batch after a later failed refresh.
                 pending.extend_from_slice(updates);
                 Err(io::ErrorKind::WouldBlock.into())
@@ -384,7 +414,30 @@ mod tests {
             let result = (0..250).try_for_each(|i| -> io::Result<()> {
                 let word = if i % 2 == 0 { "alpha" } else { "beta" };
                 let rows = [Learning::new('P', "ab", word)];
-                assert_eq!(store.apply(0, &rows)?, rows);
+                match store.apply(0, &rows) {
+                    Ok(saved) => assert_eq!(saved, rows),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        // Exercise the same pending queue as the service. Do
+                        // not resubmit the change or skip a failed write.
+                        let start = std::time::Instant::now();
+                        loop {
+                            match store.learned(0) {
+                                Err(e)
+                                    if e.kind() == io::ErrorKind::WouldBlock
+                                        && start.elapsed()
+                                            < std::time::Duration::from_millis(500) =>
+                                {
+                                    std::thread::sleep(std::time::Duration::from_millis(2));
+                                }
+                                r => {
+                                    assert_eq!(r?, Some(rows.to_vec()));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
                 assert_eq!(store.learned(0)?, None);
                 Ok(())
             });
@@ -393,6 +446,34 @@ mod tests {
             result.unwrap();
             assert_eq!(fresh.unwrap(), Some(vec![Learning::new('P', "ab", "beta")]));
         }
+    }
+
+    #[test]
+    fn only_defer_rename_for_a_replaceable_file() {
+        let root = test_root();
+        let path = root.join(LEARN_FILES[0]);
+        let denied = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+        assert!(!busy_target(&root, &denied));
+        assert!(!busy_target(&path, &denied));
+        let original = b"# Modian learning 1\n";
+        fs::write(&path, original).unwrap();
+        assert!(busy_target(&path, &denied));
+        assert!(!busy_target(&path, &io::ErrorKind::InvalidInput.into()));
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        assert!(!busy_target(&path, &denied));
+        let mut store = ProfileStore::new(root.clone());
+        let err = store
+            .apply(0, &[Learning::new('A', "ab", "test")])
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::set_permissions(&path, permissions).unwrap();
+        store.flush_pending().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        cleanup(&root);
     }
 
     #[test]

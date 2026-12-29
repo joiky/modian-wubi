@@ -1,6 +1,6 @@
 //! Small, native Windows adapters for the Rust settings app.
 use eframe::egui;
-use modian_windows::{NAME, TIP, known_folder, wide};
+use modian_windows::{CURRENT, NAME, TipId, known_folder, wide};
 use std::{
     ffi::OsString,
     io,
@@ -40,6 +40,105 @@ pub fn supported() -> bool {
         && unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) != 0 }
         && native == IMAGE_FILE_MACHINE_AMD64
 }
+// input.dll exposes LAYOUTORTIPPROFILE without a public import library.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InputProfile {
+    kind: u32,
+    language: u16,
+    class: windows::core::GUID,
+    profile: windows::core::GUID,
+    category: windows::core::GUID,
+    substitute: u32,
+    flags: u32,
+    id: [u16; 260],
+}
+impl InputProfile {
+    fn matches(&self, tip: TipId) -> bool {
+        self.kind == 1
+            && self.language == 0x0804
+            && self.class == windows::core::GUID::from_u128(tip.class)
+            && self.profile == windows::core::GUID::from_u128(tip.profile)
+    }
+}
+type ListProfiles =
+    unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut InputProfile, u32) -> u32;
+type SetProfile = unsafe extern "system" fn(*const u16, u32) -> i32;
+
+fn list_profiles(list: ListProfiles) -> Outcome<Vec<InputProfile>> {
+    // SAFETY: null paths select the current user. Bound the allocation and
+    // only expose records actually written by EnumEnabledLayoutOrTip.
+    unsafe {
+        let n = list(
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            null_mut(),
+            0,
+        );
+        if !(1..=1024).contains(&n) {
+            return Err("无法读取当前账户的输入法列表。".into());
+        }
+        let mut entries = vec![std::mem::zeroed::<InputProfile>(); n as usize];
+        let count = list(
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            entries.as_mut_ptr(),
+            n,
+        );
+        if count == 0 || count > n {
+            return Err("当前输入法列表已改变，请重试。".into());
+        }
+        entries.truncate(count as usize);
+        Ok(entries)
+    }
+}
+
+// UnregisterProfile can remove a TIP from the switcher but leave a stale
+// per-language preference. Only remove an exact retired Modian value after
+// the replacement is enabled and recorded in the same user language key.
+// Never replace the language list, reorder another IME, or edit defaults.
+fn remove_retired_preference(previous: TipId) -> Outcome<()> {
+    use windows_sys::Win32::System::Registry::*;
+    if previous == CURRENT
+        || !crate::setup::previous_ids().contains(&previous)
+        || [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY]
+            .into_iter()
+            .any(|view| previous.server(view).is_some() || CURRENT.server(view).is_none())
+    {
+        return Ok(());
+    }
+    let path = windows_sys::w!(r"Control Panel\International\User Profile\zh-Hans-CN");
+    let current = wide(CURRENT.layout().trim_start_matches("0x"));
+    let old = wide(previous.layout().trim_start_matches("0x"));
+    let has_position = |name: &[u16]| {
+        let mut position = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: NUL-terminated key/value names and a single DWORD output.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                path,
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&mut position as *mut u32).cast(),
+                &mut size,
+            )
+        };
+        rc == ERROR_SUCCESS && size == 4 && position > 0
+    };
+    if has_position(&current) && has_position(&old) {
+        // SAFETY: delete this product's obsolete value only, never the key.
+        let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, path, old.as_ptr()) };
+        if !matches!(rc, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
+            return Err("语言偏好仍有旧版墨点记录，请重试「为我启用」。".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn enable(remove: bool) -> Outcome<()> {
     unsafe {
         let m = LoadLibraryExW(
@@ -50,18 +149,43 @@ pub fn enable(remove: bool) -> Outcome<()> {
         if m.is_null() {
             return Err(last());
         }
-        let success =
-            GetProcAddress(m, windows_sys::s!("InstallLayoutOrTip")).is_some_and(|func| {
-                let action: unsafe extern "system" fn(*const u16, u32) -> i32 =
-                    std::mem::transmute(func);
-                action(wide(TIP).as_ptr(), u32::from(remove)) != 0
-            });
+        let result = (|| {
+            let action: SetProfile = std::mem::transmute(
+                GetProcAddress(m, windows_sys::s!("InstallLayoutOrTip")).ok_or_else(last)?,
+            );
+            let list: ListProfiles = std::mem::transmute(
+                GetProcAddress(m, windows_sys::s!("EnumEnabledLayoutOrTip")).ok_or_else(last)?,
+            );
+            if action(wide(CURRENT.layout()).as_ptr(), u32::from(remove)) == 0 {
+                return Err(
+                    "无法更新当前账户的输入法列表，请在 Windows 中文语言选项中检查。".into(),
+                );
+            }
+            if remove {
+                return Ok(());
+            }
+            let entries = list_profiles(list)?;
+            if !entries.iter().any(|v| v.matches(CURRENT)) {
+                return Err("新版墨点五笔尚未启用，请在「使用与维护」点「为我启用」。".into());
+            }
+            // Never reset the list or choose a new default. Only migrate
+            // earlier, unregistered profiles belonging to this product.
+            for previous in crate::setup::previous_ids() {
+                if previous != CURRENT && previous.server(0).is_none() {
+                    if entries.iter().any(|v| v.matches(previous)) {
+                        action(wide(previous.layout()).as_ptr(), 1);
+                        if list_profiles(list)?.iter().any(|v| v.matches(previous)) {
+                            return Err("旧版墨点五笔仍在列表中，请重试「为我启用」。".into());
+                        }
+                    }
+                    remove_retired_preference(previous)?;
+                }
+            }
+            Ok(())
+        })();
         FreeLibrary(m);
-        if !success {
-            return Err("无法更新当前账户的输入法列表，请在 Windows 中文语言选项中检查。".into());
-        }
+        result
     }
-    Ok(())
 }
 pub fn elevate(remove: bool) -> Outcome<()> {
     let exe = wide(std::env::current_exe().map_err(|e| e.to_string())?);

@@ -31,7 +31,25 @@ pub fn wide_char(c: char) -> char {
         _ => c,
     }
 }
+/// Digits emitted by a half-width or full-width keyboard.
+pub fn is_input_digit(c: char) -> bool {
+    matches!(c, '0'..='9' | '０'..='９')
+}
 impl Engine {
+    /// The host only needs to inspect the preceding character for these keys.
+    /// A digit used to select a candidate or a mark inside a composition is
+    /// handled by the normal input state machine.
+    pub fn decimal_mark(&self, key: Key) -> Option<char> {
+        if self.composing() {
+            return None;
+        }
+        let ch = match key {
+            Key::Char(ch) | Key::Wide(ch) => ch,
+            Key::OnceChinese => self.options.temp_key as u8 as char,
+            _ => return None,
+        };
+        (ch.is_ascii_punctuation() && self.options.decimal_marks.contains(ch)).then_some(ch)
+    }
     pub(crate) fn punctuation(&mut self, c: char) -> Option<String> {
         let o = &self.options;
         if o.wide_space && c == ' ' {

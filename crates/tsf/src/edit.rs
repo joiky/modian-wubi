@@ -103,6 +103,24 @@ fn sensitive(ctx: &ITfContext, ec: u32, range: &ITfRange) -> bool {
         block
     }
 }
+// Only for a configured mark, under the current edit lock. Read at most
+// one UTF-16 unit before the replacement start. Never move the selection,
+// retain editor text, or treat the start of a document as a failed read.
+pub fn after_digit(ctx: &ITfContext, ec: u32, selection: &ITfRange) -> Option<bool> {
+    unsafe {
+        let previous = selection.Clone().ok()?;
+        previous.Collapse(ec, TF_ANCHOR_START).ok()?;
+        let mut shifted = 0;
+        previous.ShiftStart(ec, -1, &mut shifted, null()).ok()?;
+        if shifted != -1 || sensitive(ctx, ec, &previous) {
+            return Some(false);
+        }
+        let mut buf = [0u16; 1];
+        let mut count = 0;
+        previous.GetText(ec, 0, &mut buf, &mut count).ok()?;
+        (count == 1).then(|| char::from_u32(buf[0] as u32).is_some_and(modian_core::is_input_digit))
+    }
+}
 fn collapse(ctx: &ITfContext, ec: u32, r: &ITfRange) {
     if unsafe { r.Collapse(ec, TF_ANCHOR_END) }.is_ok() {
         set_selection(
@@ -209,8 +227,11 @@ impl Preedit {
     pub fn moved(&self, ctx: &ITfContext, ec: u32) -> bool {
         selection(ctx, ec).is_none_or(|r| !self.matches(&r, ec))
     }
-    pub fn can_write(&self, ctx: &ITfContext, ec: u32) -> bool {
-        selection(ctx, ec).is_some_and(|r| self.matches(&r, ec) && !sensitive(ctx, ec, &r))
+    pub fn writable_selection(&self, ctx: &ITfContext, ec: u32) -> Option<ITfRange> {
+        if !accepts(ctx) {
+            return None;
+        }
+        selection(ctx, ec).filter(|r| self.matches(r, ec) && !sensitive(ctx, ec, r))
     }
     pub fn abandon(&self, context: Option<&ITfContext>, id: u32) {
         self.rejected.set(false);

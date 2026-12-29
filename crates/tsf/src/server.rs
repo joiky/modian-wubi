@@ -1,5 +1,5 @@
 use super::*;
-use host::{CLSID_PATH, NAME, wide};
+use host::{CURRENT, NAME, wide};
 use windows_sys::Win32::System::Registry::*;
 
 static LOCKS: AtomicUsize = AtomicUsize::new(0);
@@ -102,10 +102,8 @@ fn key_string(path: &str, name: &str, s: &str) -> Result<()> {
     }
 }
 fn unregister_com() -> Result<()> {
-    for key in [
-        format!(r"{CLSID_PATH}\InprocServer32"),
-        CLSID_PATH.to_owned(),
-    ] {
+    let class = CURRENT.clsid_path();
+    for key in [format!(r"{class}\InprocServer32"), class] {
         let e = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(key).as_ptr()) };
         if e != 2 {
             code(e)?
@@ -129,7 +127,7 @@ fn configure(install: bool) -> Result<()> {
         let manager: ITfCategoryMgr =
             CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
         if !install {
-            if let Some(registered) = host::server(0)
+            if let Some(registered) = CURRENT.server(0)
                 && !registered.eq_ignore_ascii_case(path)
             {
                 return Err(E_ACCESSDENIED.into());
@@ -158,9 +156,10 @@ fn configure(install: bool) -> Result<()> {
             }
             return unregister_com();
         }
-        let server = format!(r"{CLSID_PATH}\InprocServer32");
+        let class = CURRENT.clsid_path();
+        let server = format!(r"{class}\InprocServer32");
         let res = (|| {
-            key_string(CLSID_PATH, "", NAME)?;
+            key_string(&class, "", NAME)?;
             key_string(&server, "", path)?;
             key_string(&server, "ThreadingModel", "Apartment")?;
             for id in classes {

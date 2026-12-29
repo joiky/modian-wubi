@@ -12,6 +12,9 @@ if($Stress -and $CompileOnly){throw 'Stress tests require running the compiled h
 $testArgs=@()
 if($Stress){$testArgs+='--stress'}
 $root=Split-Path -Parent $PSScriptRoot
+$package=Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
+if ($package -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {throw 'Expected a release version in Cargo.toml'}
+$version=[version]$Matches[1]
 $vswhere=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs= & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Install Visual Studio C++ Build Tools and the Windows 11 SDK' }
@@ -42,7 +45,8 @@ try {
                 $src=Join-Path $root ('tests\windows\'+$pair.Key+'.cpp')
                 $exe=$pair.Value+'.exe'
                 $flags='/nologo /std:c++20 /W4 /EHsc /utf-8 /O2 /MT /permissive- /guard:cf /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DSTRICT'
-                $libs='ole32.lib oleaut32.lib uuid.lib user32.lib gdi32.lib uiautomationcore.lib'
+                $flags+=" /DMD_MAJOR=$($version.Major) /DMD_MINOR=$($version.Minor) /DMD_PATCH=$($version.Build)"
+                $libs='advapi32.lib ole32.lib oleaut32.lib uuid.lib user32.lib gdi32.lib uiautomationcore.lib'
                 $line='call "{0}" {1} >nul && cl {2} "{3}" /Fe:{4} {5} /link /guard:cf /DYNAMICBASE /NXCOMPAT /Brepro' -f $vc,$msvc,$flags,$src,$exe,$libs
                 & $env:ComSpec /d /c $line
                 if ($LASTEXITCODE) {throw "SDK host compilation failed ($cpu)"}

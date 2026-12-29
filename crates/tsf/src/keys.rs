@@ -21,12 +21,14 @@ pub(crate) struct Keys {
     down: RefCell<[u64; 4]>,
     shift: Cell<bool>,
     right: Cell<bool>,
-    pub(crate) digit: Cell<bool>,
+    // Fallback for text stores that cannot expose a preceding character.
+    // Never consult or consume this hint while probing a punctuation key.
+    pub(crate) digit_hint: Cell<bool>,
 }
 impl Keys {
     pub fn clear(&self) {
         self.shift.set(false);
-        self.digit.set(false)
+        self.digit_hint.set(false)
     }
     pub fn focus_lost(&self) {
         self.clear();
@@ -51,8 +53,20 @@ impl Keys {
 impl State {
     fn key_for(&self, ctx: &ITfContext, vk: usize) -> Option<Command> {
         if !self.can_input() || system_chord() || !edit::accepts(ctx) {
+            self.key_state.digit_hint.set(false);
             return None;
         }
+        let command = self.map_key(ctx, vk);
+        if command.is_none() {
+            // A delegated key may only reach OnTestKeyDown. Repeating the
+            // same query must lead to the same decision and the same hint.
+            self.key_state
+                .digit_hint
+                .set(matches!(vk, 48..=57 | 96..=105) && !held(SHIFT) && !held(CTRL));
+        }
+        command
+    }
+    fn map_key(&self, ctx: &ITfContext, vk: usize) -> Option<Command> {
         let shift = held(SHIFT);
         let control = held(CTRL);
         let same = self.same(ctx);
@@ -136,14 +150,6 @@ impl State {
         }
         let caps = unsafe { GetKeyState(20) & 1 != 0 };
         let key = host::logical(vk, shift ^ (caps && (65..=90).contains(&vk)))?;
-        if self.key_state.digit.get()
-            && !composing
-            && key
-                .printable()
-                .is_some_and(|c| c != ' ' && o.decimal_marks.contains(c))
-        {
-            return None;
-        }
         if !self.chinese.get() && !composing && o.temp_chinese && key.matches(o.temp_key) {
             return Some(Command::Input(Key::OnceChinese));
         }
@@ -213,7 +219,6 @@ impl State {
         if !matches!(vk, 17 | 162 | 163 | 18 | 91 | 92) {
             self.engine_mut().break_sequence()
         }
-        keys.digit.set(matches!(vk,48..=57|96..=105));
         if vk == 20
             || (self.pending() || self.engine.borrow().composing())
                 && !held(CTRL)
@@ -258,9 +263,9 @@ impl State {
             return false;
         }
         self.key_state.shift.set(false);
-        let cmd = self.key_for(ctx, vk);
-        self.key_state.digit.set(false);
-        let Some(cmd) = cmd else { return false };
+        let Some(cmd) = self.key_for(ctx, vk) else {
+            return false;
+        };
         let taken = match cmd {
             Command::Input(_) => self.request(ctx, cmd).unwrap_or(false),
             _ => self.command(cmd).is_ok(),

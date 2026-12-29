@@ -30,8 +30,8 @@ use windows::{
     },
 };
 
-const SERVICE: GUID = GUID::from_u128(0x64dfd239_590a_4d6e_9e1c_ed86114c3461);
-const PROFILE: GUID = GUID::from_u128(0xdba7c5b4_b775_4b9d_8284_99a33be7251e);
+const SERVICE: GUID = GUID::from_u128(host::CURRENT.class);
+const PROFILE: GUID = GUID::from_u128(host::CURRENT.profile);
 const CANDIDATES: GUID = GUID::from_u128(0xb41131e4_8e82_412e_96af_5bda6c757ec5);
 const LANG: u16 = 0x0804;
 static OBJECTS: AtomicUsize = AtomicUsize::new(0);

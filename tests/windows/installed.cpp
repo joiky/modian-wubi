@@ -26,7 +26,7 @@ void checkProfile(ITfInputProcessorProfileMgr* profiles,bool required) {
         CHECK(p.dwFlags&TF_IPP_FLAG_ENABLED);
         ComPtr<ITfTextInputProcessorEx> instance;
         OK(CoCreateInstance(md::ServiceId,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&instance)));
-        HMODULE h=GetModuleHandleW(L"ModianWubi.2.0.3.dll");
+        HMODULE h=GetModuleHandleW(md::library().c_str());
         CHECK(h);
         ComPtr<ITfFnConfigure> config;
         OK(instance.As(&config));
@@ -46,16 +46,19 @@ void status(bool installed) {
     CHECK(n>0 && n<=1000);
     std::vector<InputProfile> items(n);
     n=list(nullptr,nullptr,nullptr,items.data(),n);
-    bool ours=false;
+    unsigned ours=0,stale=0;
     for (size_t i=0;i<std::min<size_t>(n,items.size());++i) {
         auto& p=items[i];
         std::cout<<i<<" lang="<<std::hex<<p.language<<" type="<<p.type<<" flags="<<p.flags<<" "<<std::dec;
         if (p.type==1) {guid(p.clsid);guid(p.profile);}
         std::cout<<"\n";
-        if (p.clsid==md::ServiceId && p.profile==md::ProfileId) ours=true;
+        if (p.clsid==md::ServiceId && p.profile==md::ProfileId) ++ours;
+        if ((p.clsid==md::ClassicService && p.profile==md::ClassicProfile) ||
+            (p.clsid==md::PreviousService && p.profile==md::PreviousProfile)) ++stale;
     }
     std::cout<<"Modian in enabled list: "<<(ours?"yes":"no")<<"\n";
-    if (installed) CHECK(ours);
+    std::cout<<"Current entries "<<ours<<", retired entries "<<stale<<"\n";
+    if (installed) CHECK(ours==1 && !stale);
     FreeLibrary(input);
 }
 void runKeys(ITfInputProcessorProfileMgr* profiles,bool rightClick,bool menuClick) {
