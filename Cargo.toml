@@ -1,0 +1,25 @@
+[workspace]
+members = ["crates/core"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+sha2 = "0.10.9"
+
+[profile.release]
+opt-level = 3
+strip = "symbols"
+codegen-units = 8
+# Keep unwind so a foreign COM call can be contained at the FFI boundary.
+panic = "unwind"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.build-override]
+opt-level = 1

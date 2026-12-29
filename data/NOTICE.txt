@@ -1,0 +1,24 @@
+墨点五笔  |  Modian Wubi
+独立实现的 Windows 输入法，与极点五笔原程序及下列开源项目无隶属关系。
+
+1. wubi86_jidian.dict.yaml (v4.3), pinyin_simp.dict.yaml (v0.1)
+   Source: https://github.com/KyleBing/rime-wubi86-jidian
+   Git blobs: a22bd7717229b8884bf42cb50b113dba88dfef25 (Wubi)
+              a0ded8db3672193698c7cf29dce6d70087dd6075 (Pinyin)
+   Copyright (c) Kyle Bing. MIT, see LICENSE.jidian.txt.
+
+2. The Pinyin data is derived from the Android Open Source Project Pinyin IME.
+   See https://github.com/rime/rime-pinyin-simp and AUTHORS.pinyin.txt.
+   Apache License 2.0, see LICENSE.pinyin.txt.
+
+Changes for distribution in the compiled resources:
+Parsed tab-separated entries, removed invalid records and duplicates, sorted
+by code and weight, built prefix, reading and reverse indexes, and encoded
+the text as UTF-8. No upstream program binaries are included.
+
+3. Optional 98 Wubi scheme. Source “98五笔含词表-【单义】.txt” (UTF-16LE)
+   https://github.com/yanhuacuo/98wubi-tables
+   Git blob 8500e3b9c5d09a7eef29708693d41bfc70ce2e7c
+   Unlicense, see LICENSE.wubi98.txt. Re-encoded as UTF-8 / LF in wubi98.tsv.
+   Compiled into a separate shape index with the upstream order for equal codes.
+   This table is independent from the default Jidian 86 dictionary.

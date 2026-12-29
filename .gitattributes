@@ -1,0 +1,5 @@
+* text=auto
+*.yaml text eol=lf
+*.ico binary
+*.png binary
+*.tsv text eol=lf
