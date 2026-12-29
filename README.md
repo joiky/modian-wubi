@@ -2,7 +2,7 @@
 
 墨点五笔是为 Windows 11 开发的开源中文输入法，默认使用极点 86 码表，支持五笔 98、五笔拼音混输和纯拼音。输入核心、Windows 文本服务、候选窗、设置和安装程序使用 Rust 编写。输入和词库查询都在本机完成。
 
-**2.0.2** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。当前没有这两个系统或 Windows ARM64 的安装包。
+**2.0.3** 面向 Windows 11 x64，同时支持 64 位和 32 位桌面应用。macOS 与 Linux 的接口设计和验证计划见[跨平台计划](docs/platforms.md)。当前没有这两个系统或 Windows ARM64 的安装包。
 
 [设置与操作](docs/settings.md) · [皮肤预览](docs/settings.md#皮肤与外观) · [性能对比](docs/performance.md) · [架构与数据来源](docs/design.md) · [本机验证](docs/validation.md) · [开源许可](LICENSE)
 
@@ -11,7 +11,7 @@
 1. 按下方步骤生成 `dist\ModianWubi.exe`。直接运行，选择右上角「输入试打」。输入 `wqvb` 按空格，再输入 `khlg` 按空格，正文应为「你好中国」。点击示例也能试用。
 2. 要在其他程序使用，点击「安装输入法」或「升级输入法」。核对安装包来源后确认 Windows 管理员提示。自行编译的程序未签名。
 3. 在可编辑的窗口里按 Win + 空格，选择「墨点五笔」。已加载旧版输入法的应用可能需要关掉重开。
-4. **右击任务栏的「中 / A」模式图标打开设置**。如果 Windows 没有显示这个图标，可右击候选窗、按 Ctrl + Shift + F12，或从开始菜单打开「墨点五笔」。
+4. **右击任务栏的「中 / A」模式图标**。如果弹出菜单，点第一项「输入法设置」。旁边的「五」是 Windows 管理的品牌图标。也可以右击候选窗、按 Ctrl + Shift + F12，或从开始菜单打开「墨点五笔」。
 
 ![使用极点 86 输入你好中国](docs/preview.png)
 
@@ -61,7 +61,7 @@ Get-FileHash -Algorithm SHA256 .\dist\ModianWubi.exe
 
 首次构建需要 Cargo 获取锁定的依赖，码表已随源码提供。依赖缓存完整后可运行 `.\tools\Build.ps1 -Offline`。脚本在本地构建两套 DLL，运行核心、TSF 和设置测试，收集许可文本并生成单文件安装程序与 `SHA256SUMS.txt`。构建不会自动启用输入法。
 
-要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.2-full.zip`。
+要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.3-full.zip`。
 
 只运行跨平台输入核心时，在仓库根目录执行以下命令。
 

@@ -16,7 +16,10 @@ use windows_sys::Win32::{
         Com::CoTaskMemFree, LibraryLoader::GetModuleFileNameW, Registry::*,
         SystemInformation::GetLocalTime, Threading::*,
     },
-    UI::{Shell::*, WindowsAndMessaging::AllowSetForegroundWindow},
+    UI::{
+        Shell::*,
+        WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL},
+    },
 };
 pub mod store;
 pub const NAME: &str = "墨点五笔";
@@ -118,6 +121,10 @@ impl Page {
         let mut command = wide(command);
         let start = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
+            // A host may have been started hidden or minimized. A settings
+            // request is an explicit user action and needs a visible window.
+            dwFlags: STARTF_USESHOWWINDOW,
+            wShowWindow: SW_SHOWNORMAL as u16,
             ..Default::default()
         };
         let mut process = PROCESS_INFORMATION::default();

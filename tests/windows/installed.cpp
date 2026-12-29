@@ -1,7 +1,6 @@
 // Live probe for an already installed build. Activation is confined to the test
 // process. No global keyboard events, hooks or input in other applications.
 #include "test_store.h"
-#include <ctffunc.h>
 #include <richedit.h>
 namespace {
 struct InputProfile {
@@ -27,10 +26,14 @@ void checkProfile(ITfInputProcessorProfileMgr* profiles,bool required) {
         CHECK(p.dwFlags&TF_IPP_FLAG_ENABLED);
         ComPtr<ITfTextInputProcessorEx> instance;
         OK(CoCreateInstance(md::ServiceId,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&instance)));
-        HMODULE h=GetModuleHandleW(L"ModianWubi.2.0.2.dll");
+        HMODULE h=GetModuleHandleW(L"ModianWubi.2.0.3.dll");
         CHECK(h);
         ComPtr<ITfFnConfigure> config;
         OK(instance.As(&config));
+        BSTR caption=nullptr;
+        OK(config->GetDisplayName(&caption));
+        CHECK(caption && std::wstring_view(caption)==L"墨点五笔设置");
+        SysFreeString(caption);
         std::cout<<"COM server load and ITfFnConfigure: OK\n";
     }
 }
@@ -55,7 +58,7 @@ void status(bool installed) {
     if (installed) CHECK(ours);
     FreeLibrary(input);
 }
-void runKeys(ITfInputProcessorProfileMgr* profiles,bool rightClick) {
+void runKeys(ITfInputProcessorProfileMgr* profiles,bool rightClick,bool menuClick) {
     ComPtr<ITfThreadMgrEx> tm;
     OK(CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&tm)));
     TfClientId app=0;
@@ -201,12 +204,14 @@ void runKeys(ITfInputProcessorProfileMgr* profiles,bool rightClick) {
     auto barResult=bar->GetItem(GUID_LBI_INPUTMODE,&item);
     std::cout<<"Language bar input mode item hr="<<std::hex<<unsigned(barResult)<<std::dec<<"\n";
     ComPtr<ITfLangBarItemButton> button;
+    UINT settingsId=0;
     CHECK(SUCCEEDED(barResult) && item);
     if (SUCCEEDED(barResult) && item) {
         TF_LANGBARITEMINFO info{};
         OK(item->GetInfo(&info));
         CHECK(info.clsidService==md::ServiceId && info.guidItem==GUID_LBI_INPUTMODE);
         OK(item.As(&button));
+        settingsId=checkModeMenu(button.Get());
         OK(button->OnClick(TF_LBI_CLK_LEFT,{},nullptr));host->drain();
         BOOL eaten=TRUE;
         OK(km->TestKeyDown('X',1,&eaten));CHECK(!eaten);
@@ -261,7 +266,12 @@ void runKeys(ITfInputProcessorProfileMgr* profiles,bool rightClick) {
     std::cout<<"PASS Shift+Space, Ctrl+period, Chinese slash and raw slash\n";
     CHECK(host->began>0 && host->began==host->ended && host->shown>0 && host->shown==host->hidden);
     std::cout<<"Text verified. Native TSF compositions "<<host->began<<", candidate lists "<<host->shown<<"\n";
-    if (rightClick) {
+    // Make a menu request from the registered COM button, as a shell that
+    // handles TF_LBI_STYLE_BTN_MENU would do. Keep the direct click separate.
+    if (menuClick) {
+        OK(button->OnMenuSelect(settingsId));
+        std::cout<<"PASS settings action from registered TSF menu\n";
+    } else if (rightClick) {
         CHECK(button);
         POINT pt{};GetCursorPos(&pt);
         RECT rect{pt.x,pt.y,pt.x+16,pt.y+16};
@@ -329,7 +339,22 @@ LRESULT CALLBACK editorProc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     default: return DefWindowProcW(hwnd,message,wp,lp);
     }
 }
-void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
+// Manual end-to-end check: do not call OnClick, InitMenu, OnMenuSelect or
+// send input. Wait for the user to right-click the real Windows indicator.
+bool foregroundSettings() {
+    HWND w=FindWindowW(nullptr,L"墨点五笔 · 设置");
+    if (!w || !IsWindowVisible(w) || IsIconic(w) || GetForegroundWindow()!=w) return false;
+    DWORD pid=0;
+    GetWindowThreadProcessId(w,&pid);
+    auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process) return false;
+    wchar_t path[32768]{};
+    DWORD len=static_cast<DWORD>(std::size(path));
+    BOOL ok=QueryFullProcessImageNameW(process,0,path,&len);
+    CloseHandle(process);
+    return ok && std::wstring_view(path,len).ends_with(L"\\ModianWubi\\ModianWubi.exe");
+}
+void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise,bool taskbar) {
     auto rich=LoadLibraryExW(L"msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     CHECK(rich);
     ComPtr<ITfThreadMgr> tm;
@@ -345,10 +370,12 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
     wc.lpszClassName=L"ModianWubiEditorTest";
     CHECK(RegisterClassW(&wc));
     Editor state;
-    auto hwnd=CreateWindowExW(0,wc.lpszClassName,sizeof(void*)==8?L"墨点五笔 · RichEdit 64 位试打":L"墨点五笔 · RichEdit 32 位试打",
+    auto hwnd=CreateWindowExW(0,wc.lpszClassName,taskbar?L"墨点五笔 · 任务栏右键验证":sizeof(void*)==8?L"墨点五笔 · RichEdit 64 位试打":L"墨点五笔 · RichEdit 32 位试打",
         WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,660,248,nullptr,nullptr,wc.hInstance,&state);
     CHECK(hwnd);
-    state.prompt=CreateWindowExW(0,L"STATIC",L"请试打「你好中国、abc/xyz」，关闭窗口核对结果。内容不保存。",
+    state.prompt=CreateWindowExW(0,L"STATIC",taskbar?
+        L"请右击任务栏中的「中 / A」。若出现菜单，点「输入法设置」。验证框会自动关闭。":
+        L"请试打「你好中国、abc/xyz」，关闭窗口核对结果。内容不保存。",
         WS_CHILD|WS_VISIBLE,12,9,600,30,hwnd,nullptr,wc.hInstance,nullptr);
     state.edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"RICHEDIT50W",L"",
         WS_CHILD|WS_VISIBLE|ES_LEFT|ES_MULTILINE|ES_WANTRETURN|WS_TABSTOP|WS_VSCROLL,12,40,600,144,
@@ -364,7 +391,7 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
     SetFocus(state.edit);
     // Activate the profile only once the control owns input focus. Windows
     // may select the default layout during the transition to the foreground.
-    bool ready=false;
+    bool ready=false,opened=false;
     ComPtr<ITfKeystrokeMgr> keys;
     OK(tm.As(&keys));
     auto selectProfile=[&]() {
@@ -386,6 +413,17 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
         if(doc) doc->GetTop(&ctx);
         CLSID fg{};
         keys->GetForeground(&fg);
+        if(taskbar) {
+            CHECK(active.guidProfile==md::ProfileId && fg==md::ServiceId && ctx);
+            ComPtr<ITfLangBarItemMgr> manager;
+            OK(tm.As(&manager));
+            ComPtr<ITfLangBarItem> item;
+            OK(manager->GetItem(GUID_LBI_INPUTMODE,&item));
+            TF_LANGBARITEMINFO info{};
+            OK(item->GetInfo(&info));
+            CHECK(info.clsidService==md::ServiceId);
+            std::cout<<"Manual mode button style 0x"<<std::hex<<info.dwStyle<<std::dec<<"\n";
+        }
         std::cout<<"Chosen profile "<<(active.guidProfile==md::ProfileId)
                  <<" service "<<(fg==md::ServiceId)<<" text context "<<bool(ctx)<<"\n";
     };
@@ -402,6 +440,11 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
     auto tick=[&](){
         if (!ready) {
             if (GetTickCount64()-started>20000) throw std::runtime_error("text control did not receive focus");
+            return;
+        }
+        if (taskbar) {
+            opened=foregroundSettings();
+            if (opened || GetTickCount64()-started>60000) SendMessageW(hwnd,WM_CLOSE,0,0);
             return;
         }
         if (!exercise) {KillTimer(hwnd,1);return;}
@@ -467,6 +510,11 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
     UnregisterClassW(wc.lpszClassName,wc.hInstance);
     DeleteObject(font);
     FreeLibrary(rich);
+    if(taskbar) {
+        CHECK(opened);
+        std::cout<<"PASS installed settings window in foreground after manual action\n";
+        return;
+    }
     if(focusLost) throw std::runtime_error("Rich Edit lost foreground focus during the test");
     if(exercise) {
         CHECK(passed==rounds);
@@ -477,19 +525,20 @@ void runEditor(ITfInputProcessorProfileMgr* profiles,bool exercise) {
 }
 void probe(std::wstring mode) {
     std::cout<<std::unitbuf<<"Modian Windows "<<sizeof(void*)*8<<"-bit probe\n";
-    bool test=mode==L"--live" || mode==L"--tray";
-    const bool editor=mode==L"--editor" || mode==L"--rich";
-    status(test || editor);
+    bool test=mode==L"--live" || mode==L"--tray" || mode==L"--menu";
+    const bool editor=mode==L"--editor" || mode==L"--rich" || mode==L"--taskbar";
+    const bool installed=test || editor || mode==L"--registered";
+    status(installed);
     ComPtr<ITfInputProcessorProfileMgr> profiles;
     OK(CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles)));
-    checkProfile(profiles.Get(),test || editor);
-    if (test) runKeys(profiles.Get(),mode==L"--tray");
-    if (mode==L"--editor" || mode==L"--rich") runEditor(profiles.Get(),mode==L"--rich");
+    checkProfile(profiles.Get(),installed);
+    if (test) runKeys(profiles.Get(),mode==L"--tray",mode==L"--menu");
+    if (editor) runEditor(profiles.Get(),mode==L"--rich",mode==L"--taskbar");
 }
 }
 int wmain(int argc,wchar_t** argv) try {
     std::wstring mode=argc==2?argv[1]:L"--status";
-    if (mode!=L"--live" && mode!=L"--tray" && mode!=L"--editor" && mode!=L"--rich" && mode!=L"--status") return 2;
+    if (mode!=L"--live" && mode!=L"--tray" && mode!=L"--menu" && mode!=L"--editor" && mode!=L"--rich" && mode!=L"--taskbar" && mode!=L"--registered" && mode!=L"--status") return 2;
     OK(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
     probe(mode);
     CoUninitialize();

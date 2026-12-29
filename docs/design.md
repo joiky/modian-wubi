@@ -4,7 +4,7 @@
 
 本项目的目标是让习惯极点五笔的用户在 Windows 11 上直接使用五笔、辅助拼音和反查。[极点五笔资料](https://zh.wikipedia.org/wiki/极点五笔)介绍了 86 / 98 编码、五笔拼音和自定义词组等功能。社区的[极点 86 极爽版方案](https://github.com/KyleBing/rime-wubi86-jidian/blob/master/wubi86_jidian.schema.yaml)提供了适合离线使用的 86 码表和四码、Z 键等操作参考。
 
-2.0.2 默认使用极点 86，可在设置里切换 [五笔 98 单义含词表](https://github.com/yanhuacuo/98wubi-tables)。导入来源、版本和转换说明保存在 [NOTICE](../data/NOTICE.txt)。86 和拼音数据来自 [KyleBing/rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian) 的两份文本文件。拼音词库还保留了 [Rime 简化字拼音](https://github.com/rime/rime-pinyin-simp) 与 Android 拼音数据的许可和作者说明。安装包内附原始许可证。没有打包原版软件、插件、图标或闭源二进制词库，也没有要求先安装 Rime。
+2.0.3 默认使用极点 86，可在设置里切换 [五笔 98 单义含词表](https://github.com/yanhuacuo/98wubi-tables)。导入来源、版本和转换说明保存在 [NOTICE](../data/NOTICE.txt)。86 和拼音数据来自 [KyleBing/rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian) 的两份文本文件。拼音词库还保留了 [Rime 简化字拼音](https://github.com/rime/rime-pinyin-simp) 与 Android 拼音数据的许可和作者说明。安装包内附原始许可证。没有打包原版软件、插件、图标或闭源二进制词库，也没有要求先安装 Rime。
 
 - 构建工具检查原始文件的 SHA-256 后提取制表符字段。86 表编译为 89,256 条唯一编码与文本对，98 表为 112,584 条，拼音表为 100,695 条。86 表有一条超出四键范围的 `ttfhh` 被跳过。详情见 [data/NOTICE.txt](../data/NOTICE.txt)。
 - 同码按上游权重降序，同权重保留原有顺序。手工指定的词条优先。短码补全排在精确命中之后。四键唯一五笔精确命中可自动提交，重码待选。纯五笔可不显示拼音候选，临时反查仍然可用。
@@ -50,7 +50,7 @@
 - 86 与 98 切换时复用同一个拼音索引，反查使用当前方案。额外的手工个人词条始终可用，调序记录按码表隔离。备份采用明文格式，包括设置、个人词库和两套调序记录。导入配置不执行脚本或命令。
 - 两套码表的学习增量分开合并。其他进程占用写锁时，每张表最多暂存 64 个增量，在下一次更新、刷新或停用服务时重试。异常终止、持续占锁或磁盘故障仍可能导致尚未落盘的学习增量丢失。输入服务遇到存储问题时不拦住用户继续输入。
 - 在候选窗的 `WM_DESTROY` 里解除[窗口与辅助功能提供程序的关联](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiareturnrawelementprovider)，也覆盖宿主直接销毁窗口的路径。只要仍有 COM 引用，[DllCanUnloadNow](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) 就返回 `S_FALSE`，不在按键回调里等候。
-- Windows 引导设置使用 [ITfFunctionProvider](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itffunctionprovider) 和 [ITfFnConfigure](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnconfigure)。[任务栏模式图标](https://learn.microsoft.com/zh-cn/windows/apps/develop/input/input-method-editor-requirements)通过 [ITfLangBarItemButton::OnClick](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritembutton-onclick) 区分左右键。系统的语言选择界面仍由 Windows 控制。
+- Windows 引导设置使用 [ITfFunctionProvider](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itffunctionprovider) 和 [ITfFnConfigure](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnconfigure)。[任务栏模式图标](https://learn.microsoft.com/zh-cn/windows/apps/develop/input/input-method-editor-requirements)通过 [ITfLangBarItemButton::OnClick](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritembutton-onclick) 区分左右键。模式按钮同时声明 [按钮与菜单样式](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-lbi-style--constants)，以支持只向输入法请求菜单的宿主。直接右键进入设置。若收到 [InitMenu](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritembutton-initmenu)，「输入法设置」排在第一项，选中后走同一入口。已有的设置窗口由自身消息处理函数恢复。Windows 管理品牌图标和语言选择界面，不额外创建托盘图标或驻留进程。
 - 设置启动器只使用本机安装记录指向的绝对路径和固定的页面参数。新进程不继承宿主进程的句柄，打开设置不会让重定向的标准输出和错误管道保持占用。已有设置窗口可接收切页请求并置前，保留未保存设置。开始菜单和试打程序亦可独立打开设置。
 
 ## 安装边界
@@ -59,5 +59,5 @@
 
 - 服务 CLSID 为 `{64DFD239-590A-4D6E-9E1C-ED86114C3461}`。
 - 简体中文语言标识为 `0x0804`，配置标识为 `{DBA7C5B4-B775-4B9D-8284-99A33BE7251E}`。
-- 从已知构建升级前校验 0.9.0、1.0.0、2.0.0 或 2.0.1 的文件和注册路径，使用带版本号的 DLL，失败时尝试回滚。自行重新编译的同版本安装包可能具有不同校验值。遇到文件不匹配时，应使用原安装的卸载入口，保留个人数据并重新安装。已加载老版本的应用可能要重开。升级和卸载不清理当前用户的个人词库。
+- 从已知构建升级前校验 0.9.0、1.0.0、2.0.0、2.0.1 或 2.0.2 的文件和注册路径，使用带版本号的 DLL，失败时尝试回滚。自行重新编译的同版本安装包可能具有不同校验值。遇到文件不匹配时，应使用原安装的卸载入口，保留个人数据并重新安装。已加载老版本的应用可能要重开。升级和卸载不清理当前用户的个人词库。
 - 设置程序使用 eframe / egui 和 Windows 的中文字体。可直接在未安装时试打。只有安装、修复和卸载系统组件需要提权，普通试打、查码和个人词库使用当前用户权限。

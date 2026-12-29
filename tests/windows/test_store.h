@@ -2,6 +2,7 @@
 // An isolated in-process TSF host. It never registers a TIP or changes the user's
 // enabled profiles. Windows provides the actual manager, context, ranges and locks.
 #include "contract.h"
+#include <ctffunc.h>
 #include <textstor.h>
 #include <iostream>
 #include <stdexcept>
@@ -23,6 +24,55 @@ void require(bool valid,const char* check,int line,HRESULT hr=S_OK) {
 }
 #define CHECK(x) require(!!(x),#x,__LINE__)
 #define OK(x) do { auto status_=(x); require(SUCCEEDED(status_),#x,__LINE__,status_); } while (0)
+
+// Exercise the shell's two distinct TSF paths. Calling OnClick alone will
+// succeed even if Windows is not told to ask this button for its menu.
+class CapturedMenu final : public ITfMenu {
+    LONG refs_=1;
+public:
+    std::vector<std::pair<UINT,std::wstring>> items;
+    STDMETHODIMP QueryInterface(REFIID iid,void** out) override {
+        if (!out) return E_POINTER;
+        *out=nullptr;
+        if (iid!=IID_IUnknown && iid!=__uuidof(ITfMenu)) return E_NOINTERFACE;
+        *out=static_cast<ITfMenu*>(this);
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        auto n=InterlockedDecrement(&refs_);
+        if (!n) delete this;
+        return n;
+    }
+    STDMETHODIMP AddMenuItem(UINT id,DWORD flags,HBITMAP bitmap,HBITMAP mask,
+                             const WCHAR* text,ULONG count,ITfMenu** sub) override {
+        if (!id || flags || bitmap || mask || !text || !count || sub) return E_INVALIDARG;
+        if (std::any_of(items.begin(),items.end(),[&](auto& pair){return pair.first==id;})) return E_INVALIDARG;
+        try { items.emplace_back(id,std::wstring(text,count)); }
+        catch (...) { return E_OUTOFMEMORY; }
+        return S_OK;
+    }
+};
+UINT checkModeMenu(ITfLangBarItemButton* button) {
+    TF_LANGBARITEMINFO info{};
+    OK(button->GetInfo(&info));
+    CHECK(info.guidItem==GUID_LBI_INPUTMODE && info.clsidService==md::ServiceId);
+    CHECK(info.dwStyle & TF_LBI_STYLE_SHOWNINTRAY);
+    CHECK(info.dwStyle & TF_LBI_STYLE_BTN_BUTTON);
+    CHECK(info.dwStyle & TF_LBI_STYLE_BTN_MENU);
+    ComPtr<CapturedMenu> menu;
+    menu.Attach(new CapturedMenu());
+    OK(button->InitMenu(menu.Get()));
+    CHECK(menu->items.size()==8);
+    CHECK(menu->items[0].second==L"输入法设置…");
+    CHECK(menu->items[0].first==0x140001);
+    CHECK(menu->items[6].first==md::SwitchWidth);
+    CHECK(menu->items[7].first==md::SwitchPunctuation);
+    CHECK(button->OnMenuSelect(0xffffffff)==E_INVALIDARG);
+    std::cout<<"PASS input mode button, menu styles and eight distinct items\n";
+    return menu->items[0].first;
+}
 
 class Host final : public ITextStoreACP, public ITfContextOwnerCompositionSink, public ITfUIElementSink {
     LONG refs_=1;

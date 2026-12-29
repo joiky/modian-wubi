@@ -10,6 +10,45 @@ const VERTICAL: usize = NORMAL + SKINS.len() * 2 + 4;
 const SHOTS: usize = VERTICAL + 4;
 use eframe::{egui::*, icon_data::IconDataExt};
 use std::{fs, path::PathBuf};
+// The OpenGL driver needs the interactive display's pixel formats. Keep
+// the gallery window composed for frame capture but invisible to the user.
+// The runner creates it hidden and applies this before the very first paint.
+pub fn hide_gallery(ctx: &Context) -> Result<(), String> {
+    use windows_sys::Win32::{Graphics::Dwm::*, UI::WindowsAndMessaging::*};
+    crate::platform::bind(ctx);
+    let window = crate::platform::own_window();
+    if window.is_null() {
+        return Err("Gallery window unavailable".into());
+    }
+    // SAFETY: the window belongs to our own display thread. Both attributes
+    // use a four-byte value. Do not continue if DWM cannot hide the window.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+        let hidden = (style & !WS_EX_APPWINDOW) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(window, GWL_EXSTYLE, hidden as isize);
+        let enabled = 1u32;
+        let mut state = 0u32;
+        if GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
+            || DwmSetWindowAttribute(
+                window,
+                DWMWA_CLOAK as u32,
+                (&enabled as *const u32).cast(),
+                4,
+            ) < 0
+            || DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED as u32,
+                (&mut state as *mut u32).cast(),
+                4,
+            ) < 0
+            || state == 0
+        {
+            return Err("DWM gallery isolation failed".into());
+        }
+    }
+    Ok(())
+}
+
 pub struct Screens {
     index: usize,
     ticks: usize,
