@@ -42,7 +42,7 @@
 
 [按键预询问](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfkeyeventsink-ontestkeydown)只判断是否接收标点。重复询问同一个标点不会消耗数字状态。核心按当前组合和 `decimalMarks` 筛选标点，试打页和 Windows 服务共用这条规则。
 
-在已有的编辑锁内，Windows 服务先检查输入范围。只为符合规则的标点复制选区范围，折叠至起点后[向左扩展一个字符](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-shiftstart)。向 [GetText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-gettext) 提供一个 UTF-16 码元的缓冲区，判断它是否是半角或全角数字，不移动真实选区。文档开头和已知的非数字保留常规标点。宿主拒绝提供前文时，退回本次焦点下的数字标记。标记不包含字符，失焦时清除。
+只有上一次输入产生数字且没有未完成的组合时，才启用数字后的半角规则。退格或取消编码不会恢复先前的数字状态。Windows 服务在已有的编辑锁内检查输入范围。只为符合规则的标点复制选区范围，折叠至起点后[向左扩展一个字符](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-shiftstart)。向 [GetText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-gettext) 提供一个 UTF-16 码元的缓冲区，判断它是否是半角或全角数字，不移动真实选区。文档开头和已知的非数字保留常规标点。宿主拒绝提供前文时，退回本次焦点下的数字标记。标记不包含字符，失焦时清除。
 
 ## 延迟编辑与恢复
 

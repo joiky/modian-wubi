@@ -542,15 +542,19 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
     checkNumbers();
     CHECK(numeric("3/8",2)==L"3、8");
     CHECK(numeric("3.8.8",2,true)==L"3.8.8");
-    // No digit event reached the TIP. Resolve text that was already in
-    // the editor, including selection replacement and a moved caret.
+    CHECK(numeric("8",2)==L"8");
+    simulate('X');
+    simulate(VK_BACK);
+    simulate(VK_OEM_PERIOD);
+    CHECK(host->doc==L"8。");
+    // Existing digits alone cannot enable half-width punctuation.
     simulate(VK_LEFT,false);
     host->setDocument(L"v3-old",2,3);
     simulate(VK_OEM_PERIOD);
-    CHECK(host->doc==L"v3.old" && host->a==3 && host->b==3);
+    CHECK(host->doc==L"v3。old" && host->a==3 && host->b==3);
     host->setDocument(std::wstring(10000,L'9'),4500,4500);
     simulate(VK_OEM_PERIOD);
-    CHECK(host->doc[4500]=='.' && host->doc.size()==10001);
+    CHECK(host->doc[4500]==L'。' && host->doc.size()==10001);
     host->setDocument(L"A9",1,1);
     simulate('9',false); // stale hint, actual character at the caret is 'A'
     simulate(VK_OEM_PERIOD);
@@ -629,7 +633,7 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
         for (auto k:keys) simulate(k,true,false);
         host->drain();
     };
-    host->setDocument(L"3",1,1);
+    CHECK(numeric("3",2)==L"3");
     batch({VK_OEM_PERIOD,'8',VK_OEM_PERIOD,'8'});
     CHECK(host->doc==L"3.8.8");
     host->setDocument(L"",0,0);

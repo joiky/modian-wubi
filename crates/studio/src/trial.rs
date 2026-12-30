@@ -8,6 +8,7 @@ pub struct Trial {
     chinese: bool,
     shift: bool,
     held: bool,
+    last_digit: bool,
 }
 impl Trial {
     pub fn new(data: &Data) -> Self {
@@ -19,6 +20,7 @@ impl Trial {
             chinese: !data.options.start_english,
             shift: false,
             held: false,
+            last_digit: false,
         }
     }
     #[cfg(feature = "visual-tests")]
@@ -28,7 +30,10 @@ impl Trial {
         }
     }
     fn apply(&mut self, key: Input) {
+        self.last_digit = false;
         if let Some(result) = self.engine.feed(key) {
+            self.last_digit =
+                !self.engine.composing() && result.ends_with(modian_core::is_input_digit);
             self.text.push_str(&result);
             self.engine.take_changes();
         } else {
@@ -37,7 +42,10 @@ impl Trial {
                 Input::Backspace => {
                     self.text.pop();
                 }
-                Input::Char(c) => self.text.push(c),
+                Input::Char(c) => {
+                    self.last_digit = modian_core::is_input_digit(c);
+                    self.text.push(c)
+                }
                 Input::Enter => self.text.push('\n'),
                 _ => {}
             }
@@ -54,8 +62,8 @@ impl Trial {
         let key = Input::from(ch);
         let blank = !self.engine.composing();
         let o = self.engine.options();
-        if let Some(mark) = self.engine.decimal_mark(key)
-            && self.text.ends_with(modian_core::is_input_digit)
+        if std::mem::take(&mut self.last_digit)
+            && let Some(mark) = self.engine.decimal_mark(key)
         {
             self.text.push(mark);
             self.engine.break_sequence();
@@ -69,6 +77,7 @@ impl Trial {
             } else if key == Input::Backspace {
                 self.text.pop();
             } else if ch != '\u{1b}' {
+                self.last_digit = modian_core::is_input_digit(ch);
                 self.text.push(ch)
             }
         } else {
@@ -80,6 +89,7 @@ impl Trial {
             self.apply(self.engine.finish_switch());
             self.engine.cancel();
         }
+        self.last_digit = false;
         self.chinese = !self.chinese;
     }
     fn examples(&self) -> Vec<(String, String, &'static str)> {
@@ -443,13 +453,17 @@ mod tests {
         assert_eq!(Trial::new(&data).examples()[2].0, "zni");
     }
     #[test]
-    fn numeric_marks_follow_the_text_left_of_the_caret() {
+    fn numeric_marks_require_immediately_preceding_digit_input() {
         for (marks, wide, input, expected) in [
             (".,", false, "3.8.8", "3.8.8"),
             (".,", false, "12,345.67", "12,345.67"),
             (".,", false, "3..8/9", "3.。8、9"),
             (".,", false, "3\u{8}.", "。"),
-            (".,", false, "3.\u{8}.8", "3.8"),
+            (".,", false, "3.\u{8}.8", "3。8"),
+            (".,/", false, "8.", "8."),
+            (".,/", false, "8x\u{8}.", "8。"),
+            (".,/", false, "8x\u{8},", "8，"),
+            (".,/", false, "8x\u{8}/", "8、"),
             (".,", false, "wqvb2.", "您好。"),
             (".,", true, "3.8.8", "３.８.８"),
             ("", false, "3.8,8", "3。8，8"),

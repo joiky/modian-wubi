@@ -21,7 +21,7 @@ pub(crate) struct Keys {
     down: RefCell<[u64; 4]>,
     shift: Cell<bool>,
     right: Cell<bool>,
-    // Fallback for text stores that cannot expose a preceding character.
+    // The previous input produced a digit. Caret text alone cannot establish this.
     // Never consult or consume this hint while probing a punctuation key.
     pub(crate) digit_hint: Cell<bool>,
 }

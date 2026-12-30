@@ -79,20 +79,20 @@ static NSScreen *screenAt(NSPoint pt) {
             return screen;
     return NSScreen.mainScreen;
 }
-static BOOL afterDigit(id<IMKTextInput> client, BOOL fallback) {
+static BOOL afterDigit(id<IMKTextInput> client) {
     @try {
         NSRange r = client.selectedRange;
         if (r.location == NSNotFound)
-            return fallback;
+            return YES;
         if (r.location == 0 || r.length)
             return NO;
         NSString *prev = [client attributedSubstringFromRange:NSMakeRange(r.location - 1, 1)].string;
         if (prev.length != 1)
-            return fallback;
+            return YES;
         unichar c = [prev characterAtIndex:0];
         return (c >= '0' && c <= '9') || (c >= 0xff10 && c <= 0xff19);
     } @catch (NSException *exception) {
-        return fallback;
+        return YES;
     }
 }
 
@@ -476,7 +476,7 @@ static uint16_t virtualKey(unsigned short code) {
         flags |= MDKeypad;
     if (f & NSEventModifierFlagCapsLock)
         flags |= MDCaps;
-    if (!(flags & MDCtrl) && md_decimal(_session, c) && afterDigit(client, _digit))
+    if (_digit && !(flags & MDCtrl) && md_decimal(_session, c) && afterDigit(client))
         flags |= MDAfterDigit;
     switch (md_key(_session, c, vk, flags)) {
     case MDReady:
@@ -523,7 +523,7 @@ static uint16_t virtualKey(unsigned short code) {
             [client setMarkedText:mark selectionRange:NSMakeRange(mark.length, 0) replacementRange:current];
             _mark = mark;
         }
-        if (text.length) {
+        if (text.length && !mark.length) {
             unichar c = [text characterAtIndex:text.length - 1];
             _digit = (c >= '0' && c <= '9') || (c >= 0xff10 && c <= 0xff19);
         } else

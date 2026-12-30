@@ -315,7 +315,7 @@ impl State {
         }
         if !self.same(ctx) {
             // A pass-through digit can precede the first edit in this field.
-            // Never inherit a fallback hint from a different document.
+            // Never inherit a digit hint from a different document.
             let hint = !self.has_context() && self.key_state.digit_hint.get();
             self.abandon(true);
             if !self.can_input() || self.has_context() {
@@ -467,7 +467,8 @@ impl State {
         // OnTestKeyDown may be repeated or skipped. Resolve the mark only
         // when writing, after any earlier queued characters have landed.
         let mut literal = next.decimal_mark(key).filter(|_| {
-            edit::after_digit(ctx, ec, &selection).unwrap_or(self.key_state.digit_hint.get())
+            self.key_state.digit_hint.get()
+                && edit::after_digit(ctx, ec, &selection).unwrap_or(true)
         });
         if !current() {
             return Ok(false);
