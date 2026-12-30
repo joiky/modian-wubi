@@ -2,7 +2,7 @@
 
 墨点五笔是一款离线中文输入法。默认使用极点 86 和五笔拼音混输，也可以使用五笔 98、纯五笔或纯拼音。输入、查词和个人词库管理都在本机完成。
 
-**2.0.6** 支持 Windows 11 x64 上的 64 位和 32 位桌面应用，另提供 [macOS 原生输入法](docs/platforms.md#macos-原生输入法)。两端共用设置中心、13 套明暗皮肤、候选窗布局和输入核心。Linux 和 Windows ARM64 暂无安装包。
+**2.0.7** 支持 Windows 11 x64 上的 64 位和 32 位桌面应用，另提供 [macOS 原生输入法](docs/platforms.md#macos-原生输入法)。两端共用设置中心、13 套明暗皮肤、候选窗布局和输入核心。Linux 和 Windows ARM64 暂无安装包。
 
 [设置与操作](docs/settings.md) · [皮肤预览](docs/settings.md#皮肤与外观) · [性能对比](docs/performance.md) · [架构与数据来源](docs/design.md) · [本机验证](docs/validation.md) · [开源许可](LICENSE)
 
@@ -78,7 +78,7 @@ Get-FileHash -Algorithm SHA256 .\dist\ModianWubi.exe
 
 首次构建需要 Cargo 获取锁定的依赖，码表已随源码提供。依赖缓存完整后可运行 `.\tools\Build.ps1 -Offline`。脚本在本地构建两套 DLL，运行核心、TSF 和设置测试，收集许可文本并生成单文件安装程序与 `SHA256SUMS.txt`。构建不会自动启用输入法。
 
-要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.6-full.zip`。
+要一并打包可执行文件、许可文本、源码和对应提交号，在干净的 Git 工作区运行 `.\tools\Bundle.ps1`。已有刚刚验证过的同版本构建时可加 `-UseCurrentBuild`，产物为 `dist\ModianWubi-2.0.7-full.zip`。
 
 只运行跨平台输入核心时，在仓库根目录执行以下命令。
 

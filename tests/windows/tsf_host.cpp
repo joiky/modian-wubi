@@ -132,7 +132,7 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
     ComPtr<IClassFactory> factory;
     if (upgrade) {
         OK(CoGetClassObject(first,CLSCTX_INPROC_SERVER,nullptr,IID_PPV_ARGS(&factory)));
-        CHECK(GetModuleHandleW(L"ModianWubi.2.0.5.dll")!=nullptr);
+        CHECK(GetModuleHandleW(L"ModianWubi.2.0.6.dll")!=nullptr);
     } else {
         auto create=reinterpret_cast<CreateClass>(static_cast<void*>(reinterpret_cast<void*>(GetProcAddress(dll,"DllGetClassObject"))));
         CHECK(create);
@@ -156,7 +156,7 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
             return rc==ERROR_SUCCESS && size>2;
         };
         CHECK(!registered(md::ServiceId));
-        std::cout<<"READY retained 2.0.5, PID "<<GetCurrentProcessId()<<"\n";
+        std::cout<<"READY retained 2.0.6, PID "<<GetCurrentProcessId()<<"\n";
         const auto until=GetTickCount64()+300000;
         while (registered(first) || !registered(md::ServiceId)) {
             if (GetTickCount64()>=until) throw std::runtime_error("upgrade wait expired");
@@ -256,10 +256,34 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
         }
         return host->doc;
     };
+    auto simulate=[&](UINT vk,bool expected=true,bool wait=true,bool chord=false) {
+        if (!chord) plainKeys();
+        BOOL eaten=FALSE;
+        OK(key->OnTestKeyDown(ctx.Get(),vk,0,&eaten));
+        if (!!eaten!=expected) std::cerr<<"vk "<<vk<<" test-eaten "<<eaten<<" expected "<<expected<<"\n";
+        CHECK(!!eaten==expected);
+        if (!eaten) return;
+        OK(key->OnKeyDown(ctx.Get(),vk,0,&eaten));
+        if (!eaten) std::cerr<<"vk "<<vk<<" down failed, doc "<<host->doc.size()<<" started "<<host->began<<"\n";
+        CHECK(eaten);
+        OK(key->OnTestKeyUp(ctx.Get(),vk,0,&eaten));
+        CHECK(eaten);
+        OK(key->OnKeyUp(ctx.Get(),vk,0,&eaten));
+        CHECK(eaten);
+        if (wait) host->drain();
+    };
     auto checkNumbers=[&]() {
         for (int queries : {0,1,2,3}) CHECK(numeric("3.8.8",queries)==L"3.8.8");
         CHECK(numeric("12,345.67",2)==L"12,345.67");
         CHECK(numeric("3..8",2)==L"3.。8");
+        if (!upgrade || GetModuleHandleW(md::library().c_str())) {
+            CHECK(numeric("8",2)==L"8");
+            simulate('X');
+            simulate(VK_BACK);
+            simulate(VK_OEM_PERIOD);
+            CHECK(host->doc==L"8。");
+            std::cout<<"PASS 8x Backspace period -> 8U+3002\n";
+        }
         std::cout<<"PASS top row 3.8.8 (0-3 queries), 12,345.67 and mixed punctuation\n";
     };
     auto finish=[&]() {
@@ -292,7 +316,7 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
             OK(clients->GetClientId(md::ServiceId,&tipId));
             OK(CoCreateInstance(md::ServiceId,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&tip)));
             CHECK(GetModuleHandleW(md::library().c_str()));
-            CHECK(GetModuleHandleW(L"ModianWubi.2.0.5.dll"));
+            CHECK(GetModuleHandleW(L"ModianWubi.2.0.6.dll"));
             OK(tip.As(&key));
             OK(tip->ActivateEx(local.Get(),tipId,TF_TMF_UIELEMENTENABLEDONLY));
             CHECK(local->sink.Get()==key.Get());
@@ -305,22 +329,6 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
         finish();
         return;
     }
-    auto simulate=[&](UINT vk,bool expected=true,bool wait=true,bool chord=false) {
-        if (!chord) plainKeys();
-        BOOL eaten=FALSE;
-        OK(key->OnTestKeyDown(ctx.Get(),vk,0,&eaten));
-        if (!!eaten!=expected) std::cerr<<"vk "<<vk<<" test-eaten "<<eaten<<" expected "<<expected<<"\n";
-        CHECK(!!eaten==expected);
-        if (!eaten) return;
-        OK(key->OnKeyDown(ctx.Get(),vk,0,&eaten));
-        if (!eaten) std::cerr<<"vk "<<vk<<" down failed, doc "<<host->doc.size()<<" started "<<host->began<<"\n";
-        CHECK(eaten);
-        OK(key->OnTestKeyUp(ctx.Get(),vk,0,&eaten));
-        CHECK(eaten);
-        OK(key->OnKeyUp(ctx.Get(),vk,0,&eaten));
-        CHECK(eaten);
-        if (wait) host->drain();
-    };
     auto type=[&](std::string_view codes) { for (unsigned char k:codes) simulate(UINT(k)); };
     const auto initialCaretReads=host->caretReads;
     type("WQVB");
@@ -542,11 +550,6 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
     checkNumbers();
     CHECK(numeric("3/8",2)==L"3、8");
     CHECK(numeric("3.8.8",2,true)==L"3.8.8");
-    CHECK(numeric("8",2)==L"8");
-    simulate('X');
-    simulate(VK_BACK);
-    simulate(VK_OEM_PERIOD);
-    CHECK(host->doc==L"8。");
     // Existing digits alone cannot enable half-width punctuation.
     simulate(VK_LEFT,false);
     host->setDocument(L"v3-old",2,3);

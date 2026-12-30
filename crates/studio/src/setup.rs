@@ -117,6 +117,17 @@ struct Legacy {
 }
 const PREVIOUS: &[Legacy] = &[
     Legacy {
+        id: host::TipId::release(2, 0, 6),
+        version: "2.0.6",
+        file: "ModianWubi.2.0.6.dll",
+        exe: "BE49F6CB2346845EBA7EB3DA6E1857833A79A9AC4BB4B9AF1BE73D284827E416",
+        hashes: [
+            "452B1A538103501CA4EF987C0E503004A22616EA0FB1FC9BB57CF5CAA2B5D18D",
+            "D6FE029389DB3241D151EADD4A0F32BF3F5CEF66A775C3730DF1C759B1A272EE",
+        ],
+        notice: "26B799E4C8F3FF47816C5FF8B65FE40B6B54632FDDEEFE21DA80C2049512A56E",
+    },
+    Legacy {
         id: host::TipId::release(2, 0, 5),
         version: "2.0.5",
         file: "ModianWubi.2.0.5.dll",
@@ -911,8 +922,8 @@ mod tests {
         assert!(prior.contains(&host::CLASSIC));
         assert!(!prior.contains(&host::CURRENT));
         assert_eq!(legacy("2.0.4").unwrap().id, host::CLASSIC);
-        let prior_versioned = host::TipId::release(2, 0, 5);
-        assert_eq!(legacy("2.0.5").unwrap().id, prior_versioned);
+        let prior_versioned = host::TipId::release(2, 0, 6);
+        assert_eq!(legacy("2.0.6").unwrap().id, prior_versioned);
         assert_eq!(prior.iter().filter(|&&id| id == prior_versioned).count(), 1);
         assert_eq!(prior.iter().filter(|&&id| id == host::CLASSIC).count(), 1);
         assert!(legacy(VERSION).is_none());

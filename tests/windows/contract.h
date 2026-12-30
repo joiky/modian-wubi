@@ -23,8 +23,8 @@ constexpr GUID releaseId(GUID value,int major=MD_MAJOR,int minor=MD_MINOR,int pa
 inline constexpr GUID ServiceId=releaseId(ClassicService);
 inline constexpr GUID ProfileId=releaseId(ClassicProfile);
 // The opt-in --upgrade probe starts on the preceding installed release.
-inline constexpr GUID PreviousService=releaseId(ClassicService,2,0,5);
-inline constexpr GUID PreviousProfile=releaseId(ClassicProfile,2,0,5);
+inline constexpr GUID PreviousService=releaseId(ClassicService,2,0,6);
+inline constexpr GUID PreviousProfile=releaseId(ClassicProfile,2,0,6);
 inline std::wstring library() {
     return L"ModianWubi."+std::to_wstring(MD_MAJOR)+L"."+std::to_wstring(MD_MINOR)+L"."+std::to_wstring(MD_PATCH)+L".dll";
 }
