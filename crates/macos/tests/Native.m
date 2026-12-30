@@ -49,10 +49,11 @@ void MDShowSettings(NSUInteger page) { requested = page; }
 }
 @end
 
-static BOOL handle(TestController *controller, Document *doc, NSString *input, unsigned short keyCode) {
+static BOOL handleModified(TestController *controller, Document *doc, NSString *input, unsigned short keyCode,
+                           NSEventModifierFlags flags) {
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                       location:NSZeroPoint
-                                 modifierFlags:0
+                                 modifierFlags:flags
                                      timestamp:0
                                   windowNumber:0
                                        context:nil
@@ -61,6 +62,9 @@ static BOOL handle(TestController *controller, Document *doc, NSString *input, u
                                      isARepeat:NO
                                        keyCode:keyCode];
     return [controller handleEvent:event client:(id)doc];
+}
+static BOOL handle(TestController *controller, Document *doc, NSString *input, unsigned short keyCode) {
+    return handleModified(controller, doc, input, keyCode, 0);
 }
 static void testInput(void) {
     TestController *c = [TestController new];
@@ -84,19 +88,9 @@ static void testInput(void) {
          @[ @(NSEventModifierFlagControl), @(NSEventModifierFlagOption), @(NSEventModifierFlagCommand) ]) {
         for (NSString *ch in @[ @"k", @"h", @"l" ])
             assert(handle(c, doc, ch, 0));
-        NSEvent *erase = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                          location:NSZeroPoint
-                                     modifierFlags:modifier.unsignedIntegerValue
-                                         timestamp:0
-                                      windowNumber:0
-                                           context:nil
-                                        characters:@"\x7f"
-                       charactersIgnoringModifiers:@"\x7f"
-                                         isARepeat:NO
-                                           keyCode:kVK_Delete];
-        assert([c handleEvent:erase client:(id)doc]);
+        assert(handleModified(c, doc, @"\x7f", kVK_Delete, modifier.unsignedIntegerValue));
         assert([doc.body isEqual:@"你好"] && !doc.mark.length);
-        assert(![c handleEvent:erase client:(id)doc]);
+        assert(!handleModified(c, doc, @"\x7f", kVK_Delete, modifier.unsignedIntegerValue));
     }
     assert(handle(c, doc, @"k", kVK_ANSI_K));
     [c commitComposition:(id)doc];
@@ -108,11 +102,48 @@ static void testInput(void) {
     assert(doc.writes == writes && c.currentPage.selected == 1);
     assert(handle(c, doc, @" ", kVK_Space));
     assert([doc.body isEqual:@"你好跨国"] && !doc.mark.length);
-    doc.body = @"１２";
-    assert(!handle(c, doc, @".", kVK_ANSI_Period));
     doc.body = @"你好";
     assert(handle(c, doc, @".", kVK_ANSI_Period));
     assert([doc.body isEqual:@"你好。"]);
+}
+
+// Emulate the editor inserting a printable key that the IME passed through.
+static void typeLiteral(TestController *c, Document *doc, NSString *input, unsigned short keyCode) {
+    assert(!handle(c, doc, input, keyCode));
+    [doc insertText:input replacementRange:NSMakeRange(NSNotFound, NSNotFound)];
+}
+static void testDigitPunctuation(void) {
+    TestController *c = [TestController new];
+    Document *doc = [Document new];
+    // A digit already in the document must not trigger the decimal rule.
+    doc.body = @"１２";
+    assert(handle(c, doc, @".", kVK_ANSI_Period));
+    assert([doc.body isEqual:@"１２。"]);
+
+    doc.body = @"";
+    typeLiteral(c, doc, @"3", kVK_ANSI_3);
+    for (int i = 0; i < 2; i++) {
+        typeLiteral(c, doc, @".", kVK_ANSI_Period);
+        typeLiteral(c, doc, @"8", kVK_ANSI_8);
+    }
+    typeLiteral(c, doc, @",", kVK_ANSI_Comma);
+    assert([doc.body isEqual:@"3.8.8,"]);
+
+    doc.body = @"";
+    typeLiteral(c, doc, @"8", kVK_ANSI_8);
+    assert(handle(c, doc, @"x", kVK_ANSI_X));
+    assert([doc.mark isEqual:@"x"] && c.currentPage.visible);
+    assert(handle(c, doc, @"\x7f", kVK_Delete));
+    assert([doc.body isEqual:@"8"] && !doc.mark.length && !c.currentPage.visible);
+    assert(handle(c, doc, @".", kVK_ANSI_Period));
+    assert([doc.body isEqual:@"8。"]);
+
+    // A newly committed full-width digit does qualify, just like a literal digit.
+    doc.body = @"";
+    assert(handleModified(c, doc, @" ", kVK_Space, NSEventModifierFlagShift));
+    assert(handle(c, doc, @"8", kVK_ANSI_8));
+    typeLiteral(c, doc, @".", kVK_ANSI_Period);
+    assert([doc.body isEqual:@"８."]);
 }
 
 static void testMenu(void) {
@@ -283,6 +314,7 @@ int main(int argc, const char **argv) {
             MDGallery();
         else {
             testInput();
+            testDigitPunctuation();
             testMenu();
             testHover();
             testAccessibility();
