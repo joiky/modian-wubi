@@ -9,3 +9,6 @@ clang -O3 -fobjc-arc -DMD_TESTING -Wall -Wextra -Werror \
     "${CARGO_TARGET_DIR:-target}/release/libmodian_macos.a" -framework Cocoa -framework InputMethodKit \
     -framework CoreText -framework Carbon -framework UniformTypeIdentifiers -o build/native/test
 build/native/test "$@"
+if [[ $# == 0 ]]; then
+    bash crates/macos/tests/Install.sh
+fi

@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <CoreText/CoreText.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "InputSource.h"
 
 static NSString *const pageNotice = @"com.joiky.ModianWubi.show";
 static NSString *const savedNotice = @"com.joiky.ModianWubi.saved";
@@ -117,13 +118,9 @@ const uint8_t *md_system_font(size_t *length) {
 
 int md_source_state(void) {
     @autoreleasepool {
-        NSDictionary *filter =
-            @{(__bridge NSString *)kTISPropertyInputSourceID : @"com.joiky.inputmethod.ModianWubi"};
-        NSArray *list = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
-        if (!list.count)
-            return 0;
-        TISInputSourceRef source = (__bridge TISInputSourceRef)list.firstObject;
-        return TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue ? 2 : 1;
+        if (MDSelectableSource(MDInputModeID))
+            return 2;
+        return MDKeyboardSources(MDInputMethodID, YES).count ? 1 : 0;
     }
 }
 

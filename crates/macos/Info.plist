@@ -3,11 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>com.joiky.inputmethod.ModianWubi</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleName</key><string>墨点五笔</string>
     <key>CFBundleDisplayName</key><string>墨点五笔</string>
     <key>CFBundleExecutable</key><string>ModianWubi</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>CFBundleShortVersionString</key><string>2.0.7</string>
     <key>CFBundleIconFile</key><string>App.icns</string>
@@ -18,7 +19,28 @@
     <key>TISInputSourceID</key><string>com.joiky.inputmethod.ModianWubi</string>
     <key>TISIntendedLanguage</key><string>zh-Hans</string>
     <key>tsInputMethodCharacterRepertoireKey</key><array><string>Hans</string></array>
-    <key>tsInputMethodIconFileKey</key><string>Menu.png</string>
+    <key>tsInputMethodIconFileKey</key><string>ModianInkTemplate.tiff</string>
+    <key>TISIconIsTemplate</key><true/>
+    <key>ComponentInputModeDict</key>
+    <dict>
+        <key>tsInputModeListKey</key>
+        <dict>
+            <key>com.joiky.inputmethod.ModianWubi.Hans</key>
+            <dict>
+                <key>TISInputSourceID</key><string>com.joiky.inputmethod.ModianWubi.Hans</string>
+                <key>TISIntendedLanguage</key><string>zh-Hans</string>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+                <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
+                <key>tsInputModeCharacterRepertoireKey</key><array><string>Hans</string></array>
+                <key>tsInputModeMenuIconFileKey</key><string>ModianInkTemplate.tiff</string>
+                <key>TISIconIsTemplate</key><true/>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key>
+        <array><string>com.joiky.inputmethod.ModianWubi.Hans</string></array>
+    </dict>
     <key>TICapsLockLanguageSwitchCapable</key><true/>
 </dict>
 </plist>

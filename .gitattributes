@@ -2,6 +2,7 @@
 *.yaml text eol=lf
 *.ico binary
 *.png binary
+*.tiff binary
 *.tsv text eol=lf
 *.rs text eol=lf
 *.rc text eol=lf

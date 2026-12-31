@@ -2,6 +2,7 @@
 // this controller. No application is targeted, no system events are posted,
 // and the real profile is never opened.
 #import "../Panel.h"
+#import "../InputSource.h"
 #import <InputMethodKit/InputMethodKit.h>
 #import <Carbon/Carbon.h>
 #include <assert.h>
@@ -144,6 +145,40 @@ static void testDigitPunctuation(void) {
     assert(handle(c, doc, @"8", kVK_ANSI_8));
     typeLiteral(c, doc, @".", kVK_ANSI_Period);
     assert([doc.body isEqual:@"８."]);
+}
+
+static void testInputSourceIcon(void) {
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:@"crates/macos/Info.plist"];
+    NSString *name = plist[(__bridge NSString *)kTSInputMethodIconFileKey];
+    NSDictionary *modes = plist[@"ComponentInputModeDict"];
+    NSDictionary *list = modes[@"tsInputModeListKey"];
+    NSArray *visible = modes[@"tsVisibleInputModeOrderedArrayKey"];
+    assert(list.count == 1 && visible.count == 1);
+    NSString *modeID = visible.firstObject;
+    assert([modeID isEqual:MDInputModeID] && [plist[@"CFBundleIdentifier"] isEqual:MDInputMethodID]);
+    NSDictionary *mode = list[modeID];
+    assert([mode[@"TISInputSourceID"] isEqual:MDInputModeID]);
+    assert([mode[@"tsInputModeDefaultStateKey"] boolValue] && [mode[@"tsInputModeIsVisibleKey"] boolValue]);
+    assert([mode[@"tsInputModeMenuIconFileKey"] isEqual:name] && [mode[@"TISIconIsTemplate"] boolValue]);
+    NSDictionary *labels =
+        [NSDictionary dictionaryWithContentsOfFile:@"crates/macos/zh-Hans.lproj/InfoPlist.strings"];
+    assert([labels[modeID] isEqual:@"墨点五笔"]);
+    assert([name.stringByDeletingPathExtension hasSuffix:@"Template"]);
+    NSImage *image = [[NSImage alloc] initWithContentsOfFile:[@"assets" stringByAppendingPathComponent:name]];
+    assert(NSEqualSizes(image.size, NSMakeSize(16, 16)));
+    BOOL standard = NO, retina = NO;
+    for (NSBitmapImageRep *rep in image.representations) {
+        assert(rep.hasAlpha && rep.pixelsWide == rep.pixelsHigh && NSEqualSizes(rep.size, image.size));
+        NSInteger scale = rep.pixelsWide / 16;
+        standard |= rep.pixelsWide == 16;
+        retina |= rep.pixelsWide == 32;
+        // The central dot and brush ring must remain separate at both resolutions.
+        assert([rep colorAtX:8 * scale y:8 * scale].alphaComponent > .95);
+        assert([rep colorAtX:5 * scale y:8 * scale].alphaComponent < .1);
+        assert([rep colorAtX:2 * scale y:8 * scale].alphaComponent > .95);
+        assert([rep colorAtX:0 y:0].alphaComponent == 0);
+    }
+    assert(standard && retina);
 }
 
 static void testMenu(void) {
@@ -315,6 +350,7 @@ int main(int argc, const char **argv) {
         else {
             testInput();
             testDigitPunctuation();
+            testInputSourceIcon();
             testMenu();
             testHover();
             testAccessibility();

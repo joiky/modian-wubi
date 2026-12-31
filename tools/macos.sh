@@ -1,12 +1,54 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p dist
+export MACOSX_DEPLOYMENT_TARGET=12.0
+
+build_register() {
+    mkdir -p dist
+    clang -O2 -fobjc-arc -Wall -Wextra -Werror crates/macos/register.m \
+        -framework Carbon -framework Cocoa -o dist/register
+}
+
+menu_agent_pid() {
+    local pid
+    pid=$(/usr/bin/pgrep -u "$UID" -x TextInputMenuAgent) || return 1
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    [[ $(/bin/ps -p "$pid" -o comm=) == "/System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent" ]] || return 1
+    printf '%s\n' "$pid"
+}
+
 case "${1:-build}" in
     install|build) ;;
-    *) echo "Usage: $0 [build|install]" >&2; exit 2 ;;
+    verify|activate)
+        if [[ ! -x dist/register || crates/macos/register.m -nt dist/register ||
+              crates/macos/InputSource.h -nt dist/register ]]; then
+            build_register
+        fi
+        installed="$HOME/Library/Input Methods/ModianWubi.app"
+        if [[ $1 == verify ]]; then
+            exec dist/register --verify "$installed"
+        fi
+        codesign --verify --strict --deep "$installed"
+        dist/register "$installed"
+        exec dist/register --wait "$installed" ;;
+    refresh-menu)
+        # Explicit repair only. Never restart system services during an upgrade.
+        if ! old=$(menu_agent_pid); then
+            echo "未找到当前账户唯一的输入法菜单服务。请在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」检查「在菜单栏显示输入法菜单」。" >&2
+            exit 1
+        fi
+        /bin/kill -TERM "$old"
+        for ((i=0; i<50; i++)); do
+            if current=$(menu_agent_pid) && [[ "$current" != "$old" ]]; then
+                echo "输入法菜单服务已重新启动。请在普通文本框中打开右上角的输入法菜单。"
+                exit 0
+            fi
+            /bin/sleep 0.1
+        done
+        echo "未能确认输入法菜单服务已恢复。" >&2
+        exit 1 ;;
+    *) echo "Usage: $0 [build|install|verify|activate|refresh-menu]" >&2; exit 2 ;;
 esac
-export MACOSX_DEPLOYMENT_TARGET=12.0
 cargo build --locked --release -p modian-macos -p modian-studio
 # Cloud-synced folders can add FinderInfo attributes that invalidate signing.
 stage=$(mktemp -d)
@@ -17,8 +59,12 @@ helper="$contents/Helpers/ModianSettings.app"
 out="${CARGO_TARGET_DIR:-target}/release"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$helper/Contents/MacOS" "$helper/Contents/Resources"
 cp crates/macos/Info.plist "$contents/"
+mkdir -p "$contents/Resources/zh-Hans.lproj"
+cp crates/macos/zh-Hans.lproj/InfoPlist.strings "$contents/Resources/zh-Hans.lproj/"
 cp LICENSE data/*.txt "$contents/Resources/"
-sips -s format png -z 18 18 assets/brand.ico --out "$contents/Resources/Menu.png"
+# Keep the input menu's 1x and 2x template representations intact.
+menu_icon=$(plutil -extract tsInputMethodIconFileKey raw "$contents/Info.plist")
+cp "assets/$menu_icon" "$contents/Resources/"
 sips -s format icns assets/app.ico --out "$contents/Resources/App.icns"
 cp "$contents/Resources/App.icns" "$helper/Contents/Resources/"
 cp crates/macos/Settings-Info.plist "$helper/Contents/Info.plist"
@@ -56,7 +102,7 @@ else
     link_input_method "$host" "$out" "$ime"
     cp "$out/ModianWubi" "$settings"
 fi
-clang -O2 -fobjc-arc crates/macos/register.m -framework Carbon -framework Cocoa -o dist/register
+build_register
 codesign --force --sign - "$helper"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"

@@ -23,14 +23,15 @@ if [[ -d "$dest" ]]; then
     dist/register --stop "$dest"
     mv "$dest" "$unpack/previous"
 fi
+verify_status=0
 if mv "$incoming" "$dest" && codesign --verify --strict --deep "$dest" && dist/register "$dest"; then
-    if [[ -d "$unpack/previous" ]]; then
-        # A signed archive of the old version is retained outside Input Methods.
-        rm -rf "$unpack/previous"
-    fi
-    rmdir "$unpack"
-    echo "Installed $dest"
+    # Verify in a separate process after macOS has had time to ask for consent.
+    dist/register --wait "$dest" || verify_status=$?
 else
+    verify_status=1
+fi
+# EX_TEMPFAIL (75) keeps the signed bundle available in Keyboard Settings.
+if [[ $verify_status != 0 && $verify_status != 75 ]]; then
     if [[ -e "$dest" ]]; then mv "$dest" "$unpack/failed"; fi
     if [[ -d "$unpack/previous" ]]; then
         mv "$unpack/previous" "$dest"
@@ -39,3 +40,13 @@ else
     echo "Installation failed. Staging files retained in $unpack" >&2
     exit 1
 fi
+if [[ -d "$unpack/previous" ]]; then
+    # A signed archive of the old version is retained outside Input Methods.
+    rm -rf "$unpack/previous"
+fi
+rmdir "$unpack"
+if [[ $verify_status != 0 ]]; then
+    exit "$verify_status"
+fi
+echo "Installed $dest"
+echo "点右上角的输入法图标，选择「墨点五笔」。选中后，图标为中心带圆点的墨圈。"
