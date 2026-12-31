@@ -134,9 +134,13 @@ impl Trial {
         }
         if o.temp_key != 0 {
             rows.push((
-                format!("{}abc/xyz", o.temp_key as u8 as char),
-                "abc/xyz".into(),
-                "临时英文，按回车上屏",
+                format!("{}hello", o.temp_key as u8 as char),
+                "hello".into(),
+                if o.english_word_spaces {
+                    "临时英文，按回车上屏，单词两侧各加一个空格"
+                } else {
+                    "临时英文，按回车上屏，保留原文"
+                },
             ));
         }
         let slash = "/".to_string();
@@ -420,7 +424,7 @@ mod tests {
         let mut t = Trial::new(&data);
         assert_eq!(t.examples()[2].0, "`ni");
         assert_eq!(t.examples()[3].0, "zni");
-        assert_eq!(t.examples()[4].0, ":abc/xyz");
+        assert_eq!(t.examples()[4].0, ":hello");
         assert_eq!(t.examples().last().unwrap().1, "/");
         assert!(t.shortcut(32, Modifiers::SHIFT));
         t.input('8');

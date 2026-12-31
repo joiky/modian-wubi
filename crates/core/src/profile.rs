@@ -64,6 +64,7 @@ schema! {
         start_english => "startEnglish", false;
         shift_pick => "shiftPick", false;
         shift_english => "shiftEnglish", true;
+        english_word_spaces => "englishWordSpaces", true;
         temp_chinese => "tempChinese", true;
         single_only => "singleOnly", false;
         phrase_full => "phraseFull", false;

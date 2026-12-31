@@ -106,6 +106,16 @@ static void testInput(void) {
     doc.body = @"你好";
     assert(handle(c, doc, @".", kVK_ANSI_Period));
     assert([doc.body isEqual:@"你好。"]);
+
+    doc.body = @"你好";
+    for (NSString *ch in @[ @";", @"h", @"e", @"l", @"l", @"o" ])
+        assert(handle(c, doc, ch, 0));
+    assert([doc.mark isEqual:@"hello"] && [doc.body isEqual:@"你好"]);
+    assert(handle(c, doc, @"\r", kVK_Return));
+    assert([doc.body isEqual:@"你好 hello "] && !doc.mark.length);
+    for (NSString *ch in @[ @"k", @"h", @"l", @"g", @" " ])
+        assert(handle(c, doc, ch, 0));
+    assert([doc.body isEqual:@"你好 hello 中国"] && !doc.mark.length);
 }
 
 // Emulate the editor inserting a printable key that the IME passed through.

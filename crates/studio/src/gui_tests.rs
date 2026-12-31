@@ -71,6 +71,27 @@ impl Harness {
         self.click_at(self.position(label));
     }
 
+    fn toggle(&mut self, label: &str) {
+        let line = self.position(label);
+        let knob = self
+            .output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let Shape::Circle(dot) = &s.shape
+                    && (dot.radius - 8.).abs() < 0.1
+                    && dot.center.x > line.x
+                    && (dot.center.y - line.y).abs() < 18.
+                    && s.clip_rect.contains(dot.center)
+                {
+                    return Some(dot.center);
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("missing switch for {label}"));
+        self.click_at(knob);
+    }
+
     fn click_at(&mut self, pos: Pos2) {
         self.paint(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -407,6 +428,32 @@ fn narrow_sidebar_punctuation_and_trial() {
 }
 
 #[test]
+fn english_word_spaces_follow_search_save_and_trial() {
+    let dir = test_dir();
+    let mut h = Harness::new(&dir, vec2(770., 540.));
+    assert!(h.app.repo.draft.options.english_word_spaces);
+    h.click("输入试打");
+    h.paint(vec![Event::Text("wqvb ;hello".into())]);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.paint(vec![Event::Text("khlg ".into())]);
+    h.position("你好 hello 中国");
+    h.click("常用设置");
+    h.key(Key::F, Modifiers::CTRL);
+    h.paint(vec![Event::Text("英文单词".into())]);
+    h.paint(vec![]);
+    h.toggle("英文单词前后加空格");
+    assert!(!h.app.repo.draft.options.english_word_spaces);
+    h.click("保存设置");
+    assert!(!h.app.repo.dirty(), "{}", h.app.message);
+    drop(h);
+    let mut h = Harness::new(&dir, vec2(960., 736.));
+    assert!(!h.app.repo.draft.options.english_word_spaces);
+    h.click("输入试打");
+    h.paint(vec![Event::Text("wqvb ;hello khlg ".into())]);
+    h.position("你好hello中国");
+}
+
+#[test]
 fn search_toggle_and_scheme_changes_survive_reopening() {
     let dir = test_dir();
     let mut h = Harness::new(&dir, vec2(960., 736.));
@@ -414,24 +461,7 @@ fn search_toggle_and_scheme_changes_survive_reopening() {
     h.paint(vec![Event::Text("全角字符".into())]);
     h.paint(vec![]);
     assert_eq!(h.app.search, "全角字符");
-    let line = h.position("默认使用全角字符");
-    let knob = h
-        .output
-        .shapes
-        .iter()
-        .find_map(|s| {
-            if let Shape::Circle(dot) = &s.shape
-                && (dot.radius - 8.).abs() < 0.1
-                && dot.center.x > line.x
-                && (dot.center.y - line.y).abs() < 18.
-                && s.clip_rect.contains(dot.center)
-            {
-                return Some(dot.center);
-            }
-            None
-        })
-        .expect("full width switch");
-    h.click_at(knob);
+    h.toggle("默认使用全角字符");
     assert!(h.app.repo.draft.options.full_width);
     h.click("皮肤与外观");
     assert!(h.app.search.is_empty());

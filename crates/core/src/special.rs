@@ -1,5 +1,15 @@
 use crate::{Candidate, Engine, Key, Learning, Source, Stage, format_number, valid_code};
 use std::sync::Arc;
+
+// Keep addresses, paths, numbers and literal phrases intact. Allow contractions
+// and hyphenated names, but require a letter somewhere in the word.
+fn english_word(word: &str) -> bool {
+    word.bytes().any(|b| b.is_ascii_alphabetic())
+        && word
+            .split(['-', '\''])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 impl Engine {
     pub(crate) fn trigger(&self, c: Option<char>, partial: bool) -> bool {
         let o = &self.options;
@@ -94,6 +104,21 @@ impl Engine {
             Arc::make_mut(&mut self.candidates).push(Candidate::new(raw, "", Source::Literal))
         }
     }
+    // Format only the final insertion, never the marked text or candidate label.
+    pub(super) fn english_text(&self, raw: &str, append_space: bool) -> String {
+        let pad = self.options.english_word_spaces && english_word(raw.trim_matches(' '));
+        let before = pad && !raw.starts_with(' ');
+        let after = append_space || (pad && !raw.ends_with(' '));
+        let mut text = String::with_capacity(raw.len() + usize::from(before) + usize::from(after));
+        if before {
+            text.push(' ');
+        }
+        text.push_str(raw);
+        if after {
+            text.push(' ');
+        }
+        text
+    }
     pub(crate) fn english(&mut self, key: Key) -> Option<String> {
         let o = self.options.clone();
         match key {
@@ -123,11 +148,9 @@ impl Engine {
             Key::Char(' ') if self.list().len() > 1 => return Some(self.pick(self.selected)),
             _ if key == Key::Enter || key == Key::Char(' ') && o.temp_space != 2 => {
                 let start = usize::from(self.prefixed && self.code.len() > 1);
-                let mut raw = self.code[start..].to_string();
-                if key == Key::Char(' ') && o.temp_space == 1 {
-                    raw.push(' ')
-                }
-                return Some(self.commit(raw, false));
+                let append_space = key == Key::Char(' ') && o.temp_space == 1;
+                let text = self.english_text(&self.code[start..], append_space);
+                return Some(self.commit(text, false));
             }
             Key::Char(c @ ' '..='~') => {
                 if self.code.len() < 240 {

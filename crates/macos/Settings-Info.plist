@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key><string>墨点五笔设置</string>
     <key>CFBundleExecutable</key><string>ModianSettings</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleVersion</key><string>8</string>
     <key>CFBundleShortVersionString</key><string>2.0.7</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleIconFile</key><string>App.icns</string>

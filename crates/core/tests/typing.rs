@@ -104,9 +104,9 @@ fn common_input() {
         ("\"wqvb \"", "“你好”"),
         ("/\\", "、、"),
         (";;", "；"),
-        (";abc wqvb ", "abc你好"),
+        (";abc wqvb ", " abc 你好"),
         (";C++\u{8}#\r", "C+#"),
-        ("ShiftAndType ", "ShiftAndType"),
+        ("ShiftAndType ", " ShiftAndType "),
         ("www.example.com ", "www.example.com"),
         (
             "https://example.org/post?q=123&src=cn\r",
@@ -145,6 +145,59 @@ fn common_input() {
     e.feed(Key::Symbols);
     assert_eq!(run(&mut e, "1"), "±");
 }
+#[test]
+fn temporary_english_word_spacing_only_changes_committed_words() {
+    let mut e = setup("@mode=1");
+    assert_eq!(run(&mut e, "wqvb ;hellx\u{8}o"), "你好");
+    assert_eq!(e.inline_text(), "hello");
+    assert_eq!(e.panel_code(), "hello");
+    assert_eq!(e.list()[0].text, "hello");
+    assert_eq!(e.feed(Key::Choose(0)).as_deref(), Some(" hello "));
+    assert_eq!(run(&mut e, "khlg "), "中国");
+    assert_eq!(run(&mut e, ";Mac"), "");
+    assert_eq!(e.feed(e.finish_switch()).as_deref(), Some(" Mac "));
+    for (keys, expected) in [
+        ("wqvb ;hello\rkhlg ", "你好 hello 中国"),
+        (";A ", " A "),
+        (";don't\r", " don't "),
+        (";GPT-4 ", " GPT-4 "),
+        (";abc\x1b", ""),
+        (";abc/xyz\r", "abc/xyz"),
+        (";me@example.org ", "me@example.org"),
+        (";foo.txt ", "foo.txt"),
+        (";123-45\r", "123-45"),
+        (";123\r", "123"),
+        (";hello!\r", "hello!"),
+    ] {
+        assert_eq!(run(&mut e, keys), expected, "{keys:?}");
+    }
+}
+
+#[test]
+fn temporary_english_word_spacing_respects_the_guide_and_space_key() {
+    for (profile, keys, expected) in [
+        ("@tempKey=47", "/hello\r", " hello "),
+        ("@fullWidth=1", ";hello\r", " hello "),
+        ("@tempSpace=1", ";hello ", " hello "),
+        ("@tempSpace=1", ";a@b.cn ", "a@b.cn "),
+        ("@tempSpace=2", ";hello \r", " hello "),
+        ("@tempSpace=2", "; hello\r", " hello "),
+        ("@tempSpace=2", "; hello \r", " hello "),
+        ("@englishWordSpaces=0", ";hello\rWorld ", "helloWorld"),
+        ("@englishWordSpaces=0\n@tempSpace=1", ";hello ", "hello "),
+        ("@quick.a=hello", "'a", "hello"),
+    ] {
+        assert_eq!(
+            run(&mut setup(profile), keys),
+            expected,
+            "{profile:?} {keys:?}"
+        );
+    }
+    let mut e = setup("@englishWordSpaces=0");
+    run(&mut e, ";hello");
+    assert_eq!(e.feed(Key::Choose(0)).as_deref(), Some("hello"));
+}
+
 #[test]
 fn temporary_pinyin_prompt_and_return_to_wubi() {
     for (config, guide) in [("@mode=1", "`"), ("@mode=0\n@pinyinKey=58", ":")] {

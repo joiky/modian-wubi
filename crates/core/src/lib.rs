@@ -454,9 +454,14 @@ impl Engine {
         value
     }
     fn pick(&mut self, index: usize) -> String {
-        let Some(item) = self.candidates.get(index).cloned() else {
+        let Some(item) = self.candidates.get(index) else {
             return String::new();
         };
+        if self.stage == Stage::English {
+            let text = self.english_text(&item.text, false);
+            return self.commit(text, false);
+        }
+        let item = item.clone();
         if self.stage == Stage::Quick {
             if let Some(v) = one(&item.hint)
                 .and_then(|k| self.options.quick.get(&k))

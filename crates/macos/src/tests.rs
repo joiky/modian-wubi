@@ -35,6 +35,22 @@ fn skins_and_mouse_selection() {
 }
 
 #[test]
+fn temporary_english_click_uses_the_word_spacing_preference() {
+    for (enabled, expected) in [(true, " hello "), (false, "hello")] {
+        let mut s = test(Options {
+            english_word_spaces: enabled,
+            ..Options::default()
+        });
+        assert!(input(&mut s, ";hello").is_empty());
+        assert!(md_choose(&mut s, 0));
+        assert_eq!(s.text, expected);
+        md_accept(&mut s);
+        assert!(!s.engine.composing());
+        assert_eq!(input(&mut s, "khlg "), "中国");
+    }
+}
+
+#[test]
 fn client_transactions() {
     let mut s = test(Options::default());
     assert_eq!(md_key(&mut s, 119, 0, 0), READY);

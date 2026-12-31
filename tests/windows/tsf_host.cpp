@@ -432,6 +432,10 @@ void test(HMODULE dll,CanUnload unload,bool stress,bool numbersOnly) {
     host->drain();
     type("HLG ");
     CHECK(host->doc==L"你好中国");
+    simulate(VK_OEM_1);type("HELLO");simulate(VK_RETURN);
+    CHECK(host->doc==L"你好中国 hello ");
+    type("WQVB ");
+    CHECK(host->doc==L"你好中国 hello 你好");
     host->setDocument(L"",0,0);
     simulate(VK_OEM_2);
     CHECK(host->doc==L"、");
