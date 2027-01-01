@@ -91,21 +91,44 @@ static NSScreen *screenAt(NSPoint pt) {
             return screen;
     return NSScreen.mainScreen;
 }
-static BOOL afterDigit(id<IMKTextInput> client) {
+// Read at most one unit on either side of the replacement, never its contents.
+// Some editors provide the selection but not the document length.
+static unichar followingUnit(id<IMKTextInput> client, NSRange r) {
+    @try {
+        NSInteger length = client.length;
+        if (length <= 0 || length == NSNotFound || r.length >= (NSUInteger)length ||
+            r.location >= (NSUInteger)length - r.length)
+            return 0;
+        NSString *next = [client attributedSubstringFromRange:NSMakeRange(NSMaxRange(r), 1)].string;
+        return next.length == 1 ? [next characterAtIndex:0] : 0;
+    } @catch (NSException *exception) {
+        return 0;
+    }
+}
+static BOOL surroundingUnits(id<IMKTextInput> client, unichar *left, unichar *right) {
     @try {
         NSRange r = client.selectedRange;
         if (r.location == NSNotFound)
-            return YES;
-        if (r.location == 0 || r.length)
             return NO;
-        NSString *prev = [client attributedSubstringFromRange:NSMakeRange(r.location - 1, 1)].string;
-        if (prev.length != 1)
-            return YES;
-        unichar c = [prev characterAtIndex:0];
-        return (c >= '0' && c <= '9') || (c >= 0xff10 && c <= 0xff19);
-    } @catch (NSException *exception) {
+        *left = 0;
+        // Decimal punctuation only applies at a caret. Word spacing also
+        // accounts for the text immediately after a nonempty selection.
+        if (r.location && (right || !r.length)) {
+            NSString *prev = [client attributedSubstringFromRange:NSMakeRange(r.location - 1, 1)].string;
+            if (prev.length != 1)
+                return NO;
+            *left = [prev characterAtIndex:0];
+        }
+        if (right)
+            *right = followingUnit(client, r);
         return YES;
+    } @catch (NSException *exception) {
+        return NO;
     }
+}
+static BOOL afterDigit(id<IMKTextInput> client) {
+    unichar c;
+    return !surroundingUnits(client, &c, NULL) || (c >= '0' && c <= '9') || (c >= 0xff10 && c <= 0xff19);
 }
 
 // The profile stores logical virtual keys. Use hardware codes for navigation
@@ -520,6 +543,9 @@ static uint16_t virtualKey(unsigned short code) {
     NSString *mark = MDString(_session, 1);
     _writing = YES;
     @try {
+        unichar left, right;
+        if (md_needs_english_context(_session) && surroundingUnits(client, &left, &right))
+            md_set_english_context(_session, left, right);
         if (text.length) {
             [client insertText:text replacementRange:current];
             _mark = nil;

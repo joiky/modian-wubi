@@ -152,6 +152,7 @@ pub struct Engine {
     open_double: bool,
     open_single: bool,
     prefixed: bool,
+    spacing: special::WordSpacing,
     once: bool,
     symbol_group: usize,
     recent: String,
@@ -180,6 +181,7 @@ impl Engine {
             open_double: false,
             open_single: false,
             prefixed: false,
+            spacing: Default::default(),
             once: false,
             symbol_group: 0,
             recent: String::new(),
@@ -276,6 +278,7 @@ impl Engine {
         }
     }
     pub fn break_sequence(&mut self) {
+        self.spacing = Default::default();
         self.recent.clear()
     }
     pub fn cancel(&mut self) {
@@ -289,7 +292,7 @@ impl Engine {
     pub fn reset(&mut self) {
         self.cancel();
         self.last.clear();
-        self.recent.clear();
+        self.break_sequence();
         self.changes.clear();
         self.open_double = false;
         self.open_single = false;
@@ -458,8 +461,7 @@ impl Engine {
             return String::new();
         };
         if self.stage == Stage::English {
-            let text = self.english_text(&item.text, false);
-            return self.commit(text, false);
+            return self.commit(item.text.to_string(), false);
         }
         let item = item.clone();
         if self.stage == Stage::Quick {

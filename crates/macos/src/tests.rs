@@ -36,18 +36,69 @@ fn skins_and_mouse_selection() {
 
 #[test]
 fn temporary_english_click_uses_the_word_spacing_preference() {
-    for (enabled, expected) in [(true, " hello "), (false, "hello")] {
+    for (enabled, expected) in [(true, " hello"), (false, "hello")] {
         let mut s = test(Options {
             english_word_spaces: enabled,
             ..Options::default()
         });
-        assert!(input(&mut s, ";hello").is_empty());
+        assert_eq!(input(&mut s, "wqvb ;hello"), "你好");
         assert!(md_choose(&mut s, 0));
         assert_eq!(s.text, expected);
         md_accept(&mut s);
         assert!(!s.engine.composing());
-        assert_eq!(input(&mut s, "khlg "), "中国");
+        assert_eq!(
+            input(&mut s, "khlg "),
+            if enabled { " 中国" } else { "中国" }
+        );
     }
+}
+
+#[test]
+fn english_context_is_requested_once_before_marking_and_discarded_on_cancel() {
+    for inline_code in [false, true] {
+        let mut s = test(Options {
+            inline_code,
+            ..Options::default()
+        });
+        for (left, right, expected) in [
+            ('中', '文', " hello "),
+            ('中', '。', " hello"),
+            ('h', '.', " hello"),
+            (' ', ' ', "hello"),
+            ('\t', '\n', "hello"),
+            ('\n', 'a', "hello "),
+            ('\u{3000}', '\u{a0}', "hello"),
+            ('\u{a0}', '\t', "hello"),
+            ('。', '\0', "hello"),
+            ('！', '！', "hello"),
+            ('？', '？', "hello"),
+            ('\0', '\0', "hello"),
+        ] {
+            assert_eq!(md_key(&mut s, ';' as u16, 0, 0), READY);
+            assert!(md_needs_english_context(&s));
+            md_set_english_context(&mut s, left as u16, right as u16);
+            md_accept(&mut s);
+            for c in "hello".encode_utf16() {
+                assert_eq!(md_key(&mut s, c, 0, 0), READY);
+                assert!(!md_needs_english_context(&s));
+                md_accept(&mut s);
+            }
+            assert!(md_choose(&mut s, 0));
+            assert_eq!(s.text, expected);
+            md_accept(&mut s);
+        }
+        assert_eq!(md_key(&mut s, 'A' as u16, 0, SHIFT), READY);
+        assert!(md_needs_english_context(&s));
+        md_set_english_context(&mut s, '中' as u16, '文' as u16);
+        md_cancel(&mut s);
+        assert_eq!(input(&mut s, ";ok\r"), "ok");
+    }
+    let mut s = test(Options {
+        english_word_spaces: false,
+        ..Options::default()
+    });
+    assert_eq!(md_key(&mut s, ';' as u16, 0, 0), READY);
+    assert!(!md_needs_english_context(&s));
 }
 
 #[test]

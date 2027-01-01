@@ -47,6 +47,8 @@ extern Session *md_sample(size_t, size_t, bool);
 #endif
 extern void md_free(Session *);
 extern bool md_decimal(const Session *, uint16_t);
+extern bool md_needs_english_context(const Session *);
+extern void md_set_english_context(Session *, uint16_t, uint16_t);
 extern uint8_t md_key(Session *, uint16_t, uint16_t, uint8_t);
 extern bool md_choose(Session *, size_t);
 extern bool md_action(Session *, size_t);

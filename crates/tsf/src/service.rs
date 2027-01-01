@@ -468,7 +468,9 @@ impl State {
         // when writing, after any earlier queued characters have landed.
         let mut literal = next.decimal_mark(key).filter(|_| {
             self.key_state.digit_hint.get()
-                && edit::after_digit(ctx, ec, &selection).unwrap_or(true)
+                && edit::adjacent_char(ctx, ec, &selection, TF_ANCHOR_START)
+                    .map(|c| c.is_some_and(modian_core::is_input_digit))
+                    .unwrap_or(true)
         });
         if !current() {
             return Ok(false);
@@ -506,9 +508,24 @@ impl State {
                 self.abandon(true);
                 return Ok(false);
             }
+            let was_composing = next.composing();
             let Some(commit) = next.feed(key) else {
                 return Ok(false);
             };
+            if next.needs_english_context(was_composing) {
+                if let Ok(left) = edit::adjacent_char(ctx, ec, &selection, TF_ANCHOR_START) {
+                    if !current() {
+                        return Ok(false);
+                    }
+                    let right = edit::adjacent_char(ctx, ec, &selection, TF_ANCHOR_END)
+                        .ok()
+                        .flatten();
+                    next.set_english_context(left, right);
+                }
+                if !current() {
+                    return Ok(false);
+                }
+            }
             commit
         };
         if flip {

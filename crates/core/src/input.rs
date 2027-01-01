@@ -113,6 +113,16 @@ impl Engine {
     /// None delegates the key to the host, Some("") updates a composition,
     /// and Some(text) commits text at the current selection.
     pub fn feed(&mut self, key: Key) -> Option<String> {
+        let temporary = self.stage == Stage::English;
+        let mut text = self.feed_inner(key)?;
+        // Modify only the final edit, leaving the marked text, labels,
+        // learned phrases and repeat value intact.
+        if !text.is_empty() && self.options.english_word_spaces {
+            self.spacing.apply(&mut text, temporary);
+        }
+        Some(text)
+    }
+    fn feed_inner(&mut self, key: Key) -> Option<String> {
         if !self.accepts(key) {
             return None;
         }

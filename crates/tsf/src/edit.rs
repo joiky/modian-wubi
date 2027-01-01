@@ -103,22 +103,33 @@ fn sensitive(ctx: &ITfContext, ec: u32, range: &ITfRange) -> bool {
         block
     }
 }
-// Only for a configured mark, under the current edit lock. Read at most
-// one UTF-16 unit before the replacement start. Never move the selection,
-// retain editor text, or treat the start of a document as a failed read.
-pub fn after_digit(ctx: &ITfContext, ec: u32, selection: &ITfRange) -> Option<bool> {
+// Read one UTF-16 unit outside the replacement under the edit lock.
+// Never move the real selection or read a sensitive range.
+pub fn adjacent_char(
+    ctx: &ITfContext,
+    ec: u32,
+    selection: &ITfRange,
+    side: TfAnchor,
+) -> Result<Option<char>> {
     unsafe {
-        let previous = selection.Clone().ok()?;
-        previous.Collapse(ec, TF_ANCHOR_START).ok()?;
+        let range = selection.Clone()?;
+        range.Collapse(ec, side)?;
         let mut shifted = 0;
-        previous.ShiftStart(ec, -1, &mut shifted, null()).ok()?;
-        if shifted != -1 || sensitive(ctx, ec, &previous) {
-            return Some(false);
+        if side == TF_ANCHOR_START {
+            range.ShiftStart(ec, -1, &mut shifted, null())?;
+        } else {
+            range.ShiftEnd(ec, 1, &mut shifted, null())?;
+        }
+        if shifted == 0 || sensitive(ctx, ec, &range) {
+            return Ok(None);
         }
         let mut buf = [0u16; 1];
         let mut count = 0;
-        previous.GetText(ec, 0, &mut buf, &mut count).ok()?;
-        (count == 1).then(|| char::from_u32(buf[0] as u32).is_some_and(modian_core::is_input_digit))
+        range.GetText(ec, 0, &mut buf, &mut count)?;
+        if count != 1 {
+            return Err(E_FAIL.into());
+        }
+        Ok(char::from_u32(u32::from(buf[0])))
     }
 }
 fn collapse(ctx: &ITfContext, ec: u32, r: &ITfRange) {

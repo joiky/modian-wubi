@@ -2,7 +2,7 @@
 常用	中英文切换	startEnglish	Choice	打开输入法时	临时切换不会改动这个默认值。	中文|英文
 常用	中英文切换	shiftSwitch	Flag	轻按 Shift 切换中英文	组合键和长按时输入的字母不会触发切换。	-
 常用	中英文切换	tempKey	Character	临时英文引导键	默认按分号再打英文，回车上屏。双按引导键可输出标点。	-
-常用	中英文切换	englishWordSpaces	Flag	英文单词前后加空格	快捷输入英文时，单词两侧各补一个半角空格，如「用 Mac 写作」。	-
+常用	中英文切换	englishWordSpaces	Flag	英文单词前后加空格	快捷英文与相邻单词或中文之间留一个半角空格，句首句末不加。	-
 常用	中英文切换	tempChinese	Flag	英文中临时输入中文	按同一个引导键，选定一个字或词后自动回到英文。	-
 常用	中英文切换	shiftEnglish	Flag	Shift 加字母进入临时英文	半角状态下从大写字母开始输入，按回车返回中文。	-
 常用	宽度与标点	fullWidth	Flag	默认使用全角字符	默认用 Shift + 空格切换，影响英文字母、数字和符号。	-

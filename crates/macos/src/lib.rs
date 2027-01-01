@@ -238,6 +238,19 @@ extern "C" fn md_decimal(s: &Session, c: u16) -> bool {
     c < 128 && s.engine.decimal_mark(Key::Char(c as u8 as char)).is_some()
 }
 #[unsafe(no_mangle)]
+extern "C" fn md_needs_english_context(s: &Session) -> bool {
+    s.pending
+        .as_ref()
+        .is_some_and(|next| next.needs_english_context(s.engine.composing()))
+}
+#[unsafe(no_mangle)]
+extern "C" fn md_set_english_context(s: &mut Session, left: u16, right: u16) {
+    if let Some(next) = &mut s.pending {
+        let unit = |c: u16| char::from_u32(u32::from(c)).filter(|&c| c != '\0');
+        next.set_english_context(unit(left), unit(right));
+    }
+}
+#[unsafe(no_mangle)]
 extern "C" fn md_key(s: &mut Session, c: u16, vk: u16, flags: u8) -> u8 {
     catch_unwind(AssertUnwindSafe(|| {
         runtime::sync(s);
@@ -245,6 +258,9 @@ extern "C" fn md_key(s: &mut Session, c: u16, vk: u16, flags: u8) -> u8 {
             Some(cmd) => s.prepare(cmd, flags & DIGIT != 0),
             None => {
                 s.discard();
+                if !s.engine.composing() {
+                    s.engine.break_sequence();
+                }
                 PASS
             }
         }

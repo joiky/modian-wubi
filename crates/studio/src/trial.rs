@@ -33,7 +33,12 @@ impl Trial {
     }
     fn apply(&mut self, key: Input) {
         self.last_digit = false;
+        let was_composing = self.engine.composing();
         if let Some(result) = self.engine.feed(key) {
+            if self.engine.needs_english_context(was_composing) {
+                self.engine
+                    .set_english_context(self.text.chars().next_back(), None);
+            }
             if !result.is_empty() || !self.engine.composing() {
                 self.panel_size = (0, 0);
             }
@@ -142,7 +147,7 @@ impl Trial {
                 format!("{}hello", o.temp_key as u8 as char),
                 "hello".into(),
                 if o.english_word_spaces {
-                    "临时英文，按回车上屏，单词两侧各加一个空格"
+                    "回车上屏，句首句末不加空格，单词间留一个空格"
                 } else {
                     "临时英文，按回车上屏，保留原文"
                 },

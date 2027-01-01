@@ -433,6 +433,14 @@ fn english_word_spaces_follow_search_save_and_trial() {
     let mut h = Harness::new(&dir, vec2(770., 540.));
     assert!(h.app.repo.draft.options.english_word_spaces);
     h.click("输入试打");
+    h.paint(vec![Event::Text(";hello ;world".into())]);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.position("hello world");
+    h.app.reset_trial();
+    h.paint(vec![Event::Text(";hello ;world.".into())]);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.position("hello world.");
+    h.app.reset_trial();
     h.paint(vec![Event::Text("wqvb ;hello".into())]);
     h.key(Key::Enter, Modifiers::NONE);
     h.paint(vec![Event::Text("khlg ".into())]);

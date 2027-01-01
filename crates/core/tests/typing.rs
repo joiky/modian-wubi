@@ -104,9 +104,9 @@ fn common_input() {
         ("\"wqvb \"", "“你好”"),
         ("/\\", "、、"),
         (";;", "；"),
-        (";abc wqvb ", " abc 你好"),
+        (";abc wqvb ", "abc 你好"),
         (";C++\u{8}#\r", "C+#"),
-        ("ShiftAndType ", " ShiftAndType "),
+        ("ShiftAndType ", "ShiftAndType"),
         ("www.example.com ", "www.example.com"),
         (
             "https://example.org/post?q=123&src=cn\r",
@@ -152,15 +152,15 @@ fn temporary_english_word_spacing_only_changes_committed_words() {
     assert_eq!(e.inline_text(), "hello");
     assert_eq!(e.panel_code(), "hello");
     assert_eq!(e.list()[0].text, "hello");
-    assert_eq!(e.feed(Key::Choose(0)).as_deref(), Some(" hello "));
-    assert_eq!(run(&mut e, "khlg "), "中国");
+    assert_eq!(e.feed(Key::Choose(0)).as_deref(), Some(" hello"));
+    assert_eq!(run(&mut e, "khlg "), " 中国");
     assert_eq!(run(&mut e, ";Mac"), "");
-    assert_eq!(e.feed(e.finish_switch()).as_deref(), Some(" Mac "));
+    assert_eq!(e.feed(e.finish_switch()).as_deref(), Some(" Mac"));
     for (keys, expected) in [
         ("wqvb ;hello\rkhlg ", "你好 hello 中国"),
-        (";A ", " A "),
-        (";don't\r", " don't "),
-        (";GPT-4 ", " GPT-4 "),
+        (";A ", "A"),
+        (";don't\r", "don't"),
+        (";GPT-4 ", "GPT-4"),
         (";abc\x1b", ""),
         (";abc/xyz\r", "abc/xyz"),
         (";me@example.org ", "me@example.org"),
@@ -169,19 +169,50 @@ fn temporary_english_word_spacing_only_changes_committed_words() {
         (";123\r", "123"),
         (";hello!\r", "hello!"),
     ] {
-        assert_eq!(run(&mut e, keys), expected, "{keys:?}");
+        assert_eq!(run(&mut setup("@mode=1"), keys), expected, "{keys:?}");
     }
+}
+
+#[test]
+fn temporary_english_inserts_only_word_separators() {
+    for (keys, expected) in [
+        (";hello\r;world\r", "hello world"),
+        (";hello ;world ", "hello world"),
+        (";hello\r;world.\r", "hello world."),
+        (";hello ;world! ", "hello world!"),
+        (";hello ;world .", "hello world。"),
+        (";hello ,khlg ", "hello，中国"),
+        ("Hello World ", "Hello World"),
+        ("wqvb ;hello ;world\rkhlg ", "你好 hello world 中国"),
+        ("wqvb .;hello\r", "你好。hello"),
+        ("wqvb.;hello\r", "你好。hello"),
+        (";hello\r;cancel\x1b;world ", "hello world"),
+        (";hello\rkhlg.", "hello 中国。"),
+        (";hello\rkhlg\x1b.", "hello。"),
+    ] {
+        assert_eq!(run(&mut setup("@mode=1"), keys), expected, "{keys:?}");
+    }
+    let mut e = setup("@mode=1");
+    run(&mut e, ";one");
+    assert_eq!(e.feed(Key::Choose(0)).as_deref(), Some("one"));
+    run(&mut e, ";two");
+    assert_eq!(e.feed(e.finish_switch()).as_deref(), Some(" two"));
+    run(&mut e, "khlg ");
+    e.break_sequence();
+    assert_eq!(run(&mut e, ";start\r"), "start");
+    e.break_sequence();
+    assert_eq!(run(&mut e, "khlg "), "中国");
 }
 
 #[test]
 fn temporary_english_word_spacing_respects_the_guide_and_space_key() {
     for (profile, keys, expected) in [
-        ("@tempKey=47", "/hello\r", " hello "),
-        ("@fullWidth=1", ";hello\r", " hello "),
-        ("@tempSpace=1", ";hello ", " hello "),
+        ("@tempKey=47", "/hello\r", "hello"),
+        ("@fullWidth=1", ";hello\r", "hello"),
+        ("@tempSpace=1", ";hello ;world ", "hello world "),
         ("@tempSpace=1", ";a@b.cn ", "a@b.cn "),
-        ("@tempSpace=2", ";hello \r", " hello "),
-        ("@tempSpace=2", "; hello\r", " hello "),
+        ("@tempSpace=2", ";hello \r;world\r", "hello world"),
+        ("@tempSpace=2", "; hello\r", " hello"),
         ("@tempSpace=2", "; hello \r", " hello "),
         ("@englishWordSpaces=0", ";hello\rWorld ", "helloWorld"),
         ("@englishWordSpaces=0\n@tempSpace=1", ";hello ", "hello "),

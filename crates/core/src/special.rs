@@ -10,6 +10,41 @@ fn english_word(word: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+// Keep only boundary information, never a copy of text from the editor.
+#[derive(Clone, Copy, Default)]
+pub(super) struct WordSpacing {
+    left_word: bool,
+    right_word: bool,
+    last_english: bool,
+}
+impl WordSpacing {
+    pub(super) fn apply(&mut self, text: &mut String, temporary: bool) {
+        let word = temporary
+            && english_word(
+                text.trim_matches(' ')
+                    .trim_end_matches(['.', '!', '?', ',', ':', ';']),
+            );
+        let ends_word = text.ends_with(char::is_alphanumeric);
+        let before = self.left_word
+            && (word || (!temporary && self.last_english))
+            && text.starts_with(char::is_alphanumeric);
+        // Only pad the end if text already follows the replacement.
+        // Otherwise wait for the next word, so punctuation, newlines and
+        // leaving the field never require editing a previous insertion.
+        let after = word && ends_word && self.right_word;
+        if before {
+            text.reserve(1 + usize::from(after));
+            text.insert(0, ' ');
+        }
+        if after {
+            text.push(' ');
+        }
+        self.left_word = ends_word && !after;
+        self.right_word = false;
+        self.last_english = word && self.left_word;
+    }
+}
+
 impl Engine {
     pub(crate) fn trigger(&self, c: Option<char>, partial: bool) -> bool {
         let o = &self.options;
@@ -104,20 +139,20 @@ impl Engine {
             Arc::make_mut(&mut self.candidates).push(Candidate::new(raw, "", Source::Literal))
         }
     }
-    // Format only the final insertion, never the marked text or candidate label.
-    pub(super) fn english_text(&self, raw: &str, append_space: bool) -> String {
-        let pad = self.options.english_word_spaces && english_word(raw.trim_matches(' '));
-        let before = pad && !raw.starts_with(' ');
-        let after = append_space || (pad && !raw.ends_with(' '));
-        let mut text = String::with_capacity(raw.len() + usize::from(before) + usize::from(after));
-        if before {
-            text.push(' ');
-        }
-        text.push_str(raw);
-        if after {
-            text.push(' ');
-        }
-        text
+    /// Query the editor once, before the first inline mark replaces its selection.
+    pub fn needs_english_context(&self, was_composing: bool) -> bool {
+        !was_composing
+            && self.composing()
+            && (self.stage == Stage::English || self.spacing.last_english)
+            && self.options.english_word_spaces
+    }
+
+    /// Characters just outside the replacement range. None means a document
+    /// boundary. If a client declines access the last commit is the fallback.
+    pub fn set_english_context(&mut self, previous: Option<char>, following: Option<char>) {
+        self.spacing.left_word = previous.is_some_and(char::is_alphanumeric);
+        self.spacing.right_word = following.is_some_and(char::is_alphanumeric);
+        self.spacing.last_english &= previous.is_some_and(|c| c.is_ascii_alphanumeric());
     }
     pub(crate) fn english(&mut self, key: Key) -> Option<String> {
         let o = self.options.clone();
@@ -148,8 +183,10 @@ impl Engine {
             Key::Char(' ') if self.list().len() > 1 => return Some(self.pick(self.selected)),
             _ if key == Key::Enter || key == Key::Char(' ') && o.temp_space != 2 => {
                 let start = usize::from(self.prefixed && self.code.len() > 1);
-                let append_space = key == Key::Char(' ') && o.temp_space == 1;
-                let text = self.english_text(&self.code[start..], append_space);
+                let mut text = self.code[start..].to_owned();
+                if key == Key::Char(' ') && o.temp_space == 1 {
+                    text.push(' ');
+                }
                 return Some(self.commit(text, false));
             }
             Key::Char(c @ ' '..='~') => {

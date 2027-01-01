@@ -26,14 +26,17 @@ void MDShowSettings(NSUInteger page) { requested = page; }
 
 @interface Document : NSObject
 @property (copy) NSString *body, *mark;
-@property NSUInteger writes;
+@property NSUInteger writes, reads;
+@property BOOL refuseRead;
+@property (copy) NSValue *replacement;
 @end
 @implementation Document
 - (void)insertText:(NSString *)text replacementRange:(NSRange)r {
     assert(r.location == NSNotFound);
     if (!text.length)
         return; // NSTextView can ignore an empty insertion.
-    self.body = [self.body stringByAppendingString:text];
+    self.body = [self.body stringByReplacingCharactersInRange:self.selectedRange withString:text];
+    self.replacement = nil;
     self.mark = @"";
     self.writes++;
 }
@@ -43,9 +46,16 @@ void MDShowSettings(NSUInteger page) { requested = page; }
     self.writes++;
 }
 - (NSRange)selectedRange {
-    return NSMakeRange(self.body.length, 0);
+    return self.replacement ? self.replacement.rangeValue : NSMakeRange(self.body.length, 0);
+}
+- (NSInteger)length {
+    return self.body.length;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)r {
+    assert(r.length == 1);
+    self.reads++;
+    if (self.refuseRead)
+        [NSException raise:NSRangeException format:@"No context available"];
     return [[NSAttributedString alloc] initWithString:[self.body substringWithRange:r]];
 }
 @end
@@ -112,10 +122,37 @@ static void testInput(void) {
         assert(handle(c, doc, ch, 0));
     assert([doc.mark isEqual:@"hello"] && [doc.body isEqual:@"你好"]);
     assert(handle(c, doc, @"\r", kVK_Return));
-    assert([doc.body isEqual:@"你好 hello "] && !doc.mark.length);
+    assert([doc.body isEqual:@"你好 hello"] && !doc.mark.length);
     for (NSString *ch in @[ @"k", @"h", @"l", @"g", @" " ])
         assert(handle(c, doc, ch, 0));
     assert([doc.body isEqual:@"你好 hello 中国"] && !doc.mark.length);
+
+    // An external edit can put the selection at a different sentence start.
+    for (NSString *prefix in @[ @"", @"上一行\n", @"已经有 ", @"你好。", @"已有\u3000", @"已有\t" ]) {
+        doc.body = prefix;
+        doc.reads = 0;
+        for (NSString *ch in @[ @";", @"h", @"i", @"\r", @";", @"a", @"l", @"l", @" " ])
+            assert(handle(c, doc, ch, 0));
+        assert([doc.body isEqual:[prefix stringByAppendingString:@"hi all"]] && !doc.mark.length);
+        assert(doc.reads == (prefix.length ? 2 : 1));
+    }
+    doc.body = @"";
+    for (NSString *ch in
+         @[ @";", @"h", @"e", @"l", @"l", @"o", @"\r", @";", @"w", @"o", @"r", @"l", @"d", @".", @"\r" ])
+        assert(handle(c, doc, ch, 0));
+    assert([doc.body isEqual:@"hello world."] && !doc.mark.length);
+    for (NSArray *pair in @[ @[ @"中旧文", @"中 hi 文" ], @[ @"中旧。", @"中 hi。" ], @[ @" 旧 ", @" hi " ] ]) {
+        doc.body = pair[0];
+        doc.replacement = [NSValue valueWithRange:NSMakeRange(1, 1)];
+        for (NSString *ch in @[ @";", @"h", @"i", @"\r" ])
+            assert(handle(c, doc, ch, 0));
+        assert([doc.body isEqual:pair[1]] && !doc.mark.length);
+    }
+    doc.refuseRead = YES;
+    doc.body = @"";
+    for (NSString *ch in @[ @"k", @"h", @"l", @"g", @" ", @";", @"h", @"i", @"\r", @";", @"a", @"\r" ])
+        assert(handle(c, doc, ch, 0));
+    assert([doc.body isEqual:@"中国 hi a"] && !doc.mark.length);
 }
 
 // Emulate the editor inserting a printable key that the IME passed through.
