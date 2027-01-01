@@ -50,6 +50,7 @@ pub struct Metrics {
     right: i32,
     hint_gap: i32,
     prefix: i32,
+    previous_size: (i32, i32),
     pub pad: i32,
     pub num_width: i32,
 }
@@ -77,6 +78,7 @@ impl Metrics {
             right,
             hint_gap: choose(5, 7),
             prefix: s(3 * size),
+            previous_size: (0, 0),
             pad: choose(5, 8),
             num_width: if numbered {
                 digit_width + choose(11, 15)
@@ -84,6 +86,13 @@ impl Metrics {
                 right
             },
         }
+    }
+
+    /// The last visible frame of this composition, in the same display units.
+    /// Only empty pages use it. A new composition starts with one blank row.
+    pub fn with_previous_size(mut self, width: i32, height: i32) -> Self {
+        self.previous_size = (width, height);
+        self
     }
 
     pub fn item_width(self, word: i32, hint: i32) -> i32 {
@@ -147,13 +156,18 @@ impl Metrics {
             header,
             ..Layout::default()
         };
-        if stacked {
+        if n == 0 {
+            // Keep the space, never the old cells, labels or hit targets.
+            let (width, height) = self.previous_size;
+            layout.width = minimum.max(width).min(max_width);
+            layout.height = (header + self.row + pad).max(height).min(max_height);
+        } else if stacked {
             let longest = widths.iter().copied().max().unwrap_or_default();
             let limit = max_width.min(s(620));
             layout.width = (longest + 2 * pad).max(minimum).min(limit);
             let row = self
                 .row
-                .min(((max_height - header - pad - gaps) / count.max(1)).max(1));
+                .min(((max_height - header - pad - gaps) / count).max(1));
             for (i, cell) in layout.cells[..n].iter_mut().enumerate() {
                 let top = header + i as i32 * (row + self.gap);
                 *cell = Rect::new(pad, top, layout.width - pad, top + row);
@@ -183,7 +197,7 @@ impl Metrics {
                 x = cell.right + self.gap;
             }
             layout.width = (x - self.gap + pad).max(minimum).min(max_width);
-            layout.height = header + if n > 0 { row + pad } else { s(3) };
+            layout.height = header + row + pad;
         }
         let width = layout.width;
         let button = self.button.min(((width - 2 * pad) / 3).max(1));

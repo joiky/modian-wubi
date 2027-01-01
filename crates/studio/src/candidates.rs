@@ -17,7 +17,7 @@ struct Content<'a> {
     selected: usize,
     page: usize,
     pages: usize,
-    live: bool,
+    previous: Option<&'a mut (i32, i32)>,
 }
 
 pub fn example(ui: &mut Ui, o: &Options) {
@@ -60,11 +60,11 @@ pub fn example(ui: &mut Ui, o: &Options) {
         selected: 0,
         page: 0,
         pages: 1,
-        live: false,
+        previous: None,
     }
     .show(ui);
 }
-pub fn trial(ui: &mut Ui, e: &Engine) -> Option<Input> {
+pub fn trial(ui: &mut Ui, e: &Engine, previous: &mut (i32, i32)) -> Option<Input> {
     let mut words = [("", ""); CAPACITY];
     for (slot, c) in words.iter_mut().zip(e.page_items()) {
         *slot = (&c.text, e.candidate_hint(c));
@@ -78,7 +78,7 @@ pub fn trial(ui: &mut Ui, e: &Engine) -> Option<Input> {
         selected: e.selected() % e.options().page_size,
         page: e.page(),
         pages: e.page_count(),
-        live: true,
+        previous: Some(previous),
     }
     .show(ui)
 }
@@ -196,7 +196,9 @@ impl Content<'_> {
         } else {
             String::new()
         };
-        let layout = metrics.layout(
+        let live = self.previous.is_some();
+        let (width, height) = self.previous.as_deref().copied().unwrap_or_default();
+        let layout = metrics.with_previous_size(width, height).layout(
             ui.available_width().floor() as i32,
             1000,
             o.vertical,
@@ -209,6 +211,9 @@ impl Content<'_> {
             },
             &widths[..self.count],
         );
+        if let Some(previous) = self.previous {
+            *previous = (layout.width, layout.height);
+        }
         let (frame, response) = ui.allocate_exact_size(
             vec2(layout.width as f32, layout.height as f32),
             Sense::hover(),
@@ -306,7 +311,7 @@ impl Content<'_> {
                     Align2::CENTER_CENTER,
                 );
             }
-            if self.live && o.wheel && response.contains_pointer() {
+            if live && o.wheel && response.contains_pointer() {
                 let delta = ui.input(|i| i.raw_scroll_delta.y);
                 if delta != 0. {
                     ui.input_mut(|i| i.smooth_scroll_delta.y = 0.);
@@ -326,7 +331,7 @@ impl Content<'_> {
             if active {
                 fg = highlight(&p, r, o);
             }
-            if self.live && o.mouse_select {
+            if live && o.mouse_select {
                 let index = self.page * o.page_size + i;
                 let button = ui
                     .interact(r, response.id.with(index), Sense::click())

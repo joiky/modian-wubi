@@ -38,6 +38,16 @@ static NSRect place(NSRect visible, NSPoint origin, NSSize size) {
     return (NSRect){origin, size};
 }
 
+NSRect MDCandidateFrame(NSRect bounds, NSRect caret, NSSize size, MDPage page) {
+    if (!page.follow)
+        return place(bounds, NSMakePoint(NSMidX(bounds) - size.width / 2, NSMinY(bounds) + 14), size);
+    CGFloat y = NSMinY(caret) - page.gap - size.height;
+    if (y < NSMinY(bounds))
+        y = NSMaxY(caret) + page.gap;
+    // Width changes only move the left edge if the window would leave the display.
+    return place(bounds, NSMakePoint(NSMinX(caret), y), size);
+}
+
 NSRect MDStatusFrame(NSRect bounds, NSRect caret, NSRect candidate, NSSize size) {
     // Prefer the free side of the caret. At a screen edge the popup can
     // already occupy that side, so also try the far side of the popup.
@@ -51,27 +61,29 @@ NSRect MDStatusFrame(NSRect bounds, NSRect caret, NSRect candidate, NSSize size)
     return place(bounds, NSMakePoint(NSMinX(caret), positions[0]), size);
 }
 
-static NSRect caretRect(id<IMKTextInput> client, BOOL force) {
-    NSRect caret = NSZeroRect;
+static BOOL lineRect(id<IMKTextInput> client, BOOL useSelection, NSRect *caret) {
     @try {
-        // IMK asks for a position relative to the current marked text.
-        // Most clients return its start for 0. For clients with broken
-        // relative ranges the explicit insertion point is a second chance.
-        if (!force)
-            [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
-        if (force || NSHeight(caret) <= 0) {
-            NSRange selection = client.selectedRange;
-            if (selection.location != NSNotFound)
-                [client attributesForCharacterIndex:selection.location lineHeightRectangle:&caret];
-            if (force && NSHeight(caret) <= 0)
-                [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
-        }
+        // IMK index zero is the start of the inline session, or the insertion
+        // point without inline text. A code-length offset drifts on backspace.
+        NSUInteger index = useSelection ? client.selectedRange.location : 0;
+        if (index == NSNotFound)
+            return NO;
+        *caret = NSZeroRect;
+        [client attributesForCharacterIndex:index lineHeightRectangle:caret];
+        return NSHeight(*caret) > 0 && isfinite(NSHeight(*caret)) && isfinite(NSMinX(*caret)) &&
+               isfinite(NSMinY(*caret));
     } @catch (NSException *exception) {
-        caret = NSZeroRect;
+        return NO;
     }
-    if (NSHeight(caret) <= 0 || !isfinite(NSMinX(caret)) || !isfinite(NSMinY(caret)))
-        caret = (NSRect){NSEvent.mouseLocation, NSZeroSize};
-    return caret;
+}
+
+NSRect MDCaretRect(id<IMKTextInput> client, BOOL force) {
+    // Some clients only accept one of the two queries. Try the other even
+    // when the first throws or returns non-finite screen coordinates.
+    NSRect caret;
+    if (lineRect(client, force, &caret) || lineRect(client, !force, &caret))
+        return caret;
+    return (NSRect){NSEvent.mouseLocation, NSZeroSize};
 }
 static NSScreen *screenAt(NSPoint pt) {
     for (NSScreen *screen in NSScreen.screens)
@@ -356,7 +368,7 @@ static uint16_t virtualKey(unsigned short code) {
     if (p.status == 1) {
         // During an edit, showPanel shares one IMK caret query with this bar.
         if (!_writing) {
-            NSRect anchor = caretRect(self.client, p.force);
+            NSRect anchor = MDCaretRect(self.client, p.force);
             [self followStatusAt:anchor avoiding:NSZeroRect onScreen:screenAt(anchor.origin)];
         }
         return;
@@ -386,7 +398,7 @@ static uint16_t virtualKey(unsigned short code) {
 }
 - (void)showPanel:(id<IMKTextInput>)client page:(MDPage)p {
     BOOL follow = (p.visible && p.follow) || p.status == 1;
-    NSRect caret = follow ? caretRect(client, p.force) : NSZeroRect;
+    NSRect caret = follow ? MDCaretRect(client, p.force) : NSZeroRect;
     NSScreen *caretScreen = follow ? screenAt(caret.origin) : nil;
     if (!p.visible) {
         if (_panel.visible)
@@ -404,15 +416,11 @@ static uint16_t virtualKey(unsigned short code) {
         };
     }
     NSScreen *screen = p.follow ? caretScreen : NSScreen.mainScreen;
-    NSRect bounds = NSInsetRect(screen.visibleFrame, 5, 5);
-    NSSize size = [_view loadSession:_session page:p limit:bounds.size];
-    NSPoint origin = NSMakePoint(NSMidX(bounds) - size.width / 2, NSMinY(bounds) + 14);
-    if (p.follow) {
-        origin = NSMakePoint(NSMinX(caret), NSMinY(caret) - size.height - p.gap);
-        if (origin.y < NSMinY(bounds))
-            origin.y = NSMaxY(caret) + p.gap;
-    }
-    NSRect frame = place(bounds, origin, size);
+    NSRect bounds = NSInsetRect(screen.visibleFrame, 0, 5);
+    BOOL visible = _panel.visible;
+    NSSize previous = !p.count && visible && !md_output(_session, 0).length ? _panel.frame.size : NSZeroSize;
+    NSSize size = [_view loadSession:_session page:p limit:bounds.size previous:previous];
+    NSRect frame = MDCandidateFrame(bounds, caret, size, p);
     if (!NSEqualRects(frame, _panel.frame)) {
         BOOL resized = !NSEqualSizes(size, _panel.frame.size);
         [_panel setFrame:frame display:NO];
@@ -421,7 +429,7 @@ static uint16_t virtualKey(unsigned short code) {
     }
     if (p.status == 1)
         [self followStatusAt:caret avoiding:frame onScreen:caretScreen];
-    if (!_panel.visible)
+    if (!visible)
         [_panel orderFrontRegardless];
 }
 - (NSUInteger)recognizedEvents:(id)sender {

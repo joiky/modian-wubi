@@ -27,7 +27,8 @@ typedef struct {
     MDRect code, tag, mark, page, prev, next, cells[9];
 } MDLayout;
 typedef struct {
-    int32_t width, height, digitWidth, mainHeight, digitHeight;
+    int32_t width, height, previousWidth, previousHeight;
+    int32_t digitWidth, mainHeight, digitHeight;
     int32_t code, tag, page, words[9], hints[9];
 } MDMeasure;
 typedef struct {
@@ -62,13 +63,16 @@ static inline NSString *MDString(const Session *s, size_t index) {
                     : @"";
 }
 void MDShowSettings(NSUInteger page);
+@protocol IMKTextInput;
+NSRect MDCaretRect(id<IMKTextInput> client, BOOL force);
 NSRect MDStatusFrame(NSRect bounds, NSRect caret, NSRect candidate, NSSize size);
+NSRect MDCandidateFrame(NSRect bounds, NSRect caret, NSSize size, MDPage page);
 MDStyle MDTheme(MDPage page, NSAppearance *appearance);
 NSColor *MDColor(uint32_t color);
 
 @interface MDPanelView : NSView
 @property (copy) void (^choose)(NSInteger index);
-- (NSSize)loadSession:(const Session *)session page:(MDPage)page limit:(NSSize)limit;
+- (NSSize)loadSession:(const Session *)session page:(MDPage)page limit:(NSSize)limit previous:(NSSize)previous;
 @end
 
 @interface MDStatusView : NSView

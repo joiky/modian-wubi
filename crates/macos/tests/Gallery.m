@@ -29,7 +29,7 @@ static void sample(MDPanelView *v, NSUInteger skin, BOOL dark, const char *code,
         bounds.origin.x += 75;
         bounds.size.width -= 75;
     }
-    NSSize size = [v loadSession:s page:page limit:bounds.size];
+    NSSize size = [v loadSession:s page:page limit:bounds.size previous:NSZeroSize];
     assert(size.width > 0 && size.width <= bounds.size.width && size.height > 0 &&
            size.height <= bounds.size.height);
     v.frameSize = size;

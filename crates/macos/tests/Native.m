@@ -226,7 +226,7 @@ static void testHover(void) {
     Session *s = md_sample(0, 14, false);
     assert(md_key(s, 'w', 0, 0) == MDReady);
     md_accept(s);
-    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640) previous:NSZeroSize];
     NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
                                        location:NSZeroPoint
                                   modifierFlags:0
@@ -249,6 +249,96 @@ static void testHover(void) {
     [v mouseExited:move];
     assert(v.redraws == 4);
     md_free(s);
+}
+
+@interface CaretClient : NSObject
+@property NSUInteger calls;
+@property CGFloat start;
+@property NSUInteger markedLength;
+@property BOOL relativeOnly;
+@end
+@implementation CaretClient
+- (NSRange)selectedRange {
+    return NSMakeRange(120, self.markedLength);
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)rect {
+    self.calls++;
+    if (self.relativeOnly && index > 4)
+        [NSException raise:NSRangeException format:@"Requires a relative index"];
+    *rect = NSMakeRect(index == 120 ? 1280 : self.start + 8 * index, 200, 0, 18);
+    return @{};
+}
+@end
+
+static void testCandidatePlacement(void) {
+    CaretClient *client = [CaretClient new];
+    // Growth and backspace must not offset the window from the first marked character.
+    client.start = 320;
+    for (NSNumber *n in @[ @0, @1, @2, @3, @4, @3 ]) {
+        client.markedLength = n.unsignedIntegerValue;
+        assert(NSMinX(MDCaretRect((id)client, NO)) == 320);
+    }
+    assert(client.calls == 6);
+    client.start = NAN;
+    assert(NSMinX(MDCaretRect((id)client, NO)) == 1280);
+    client.start = -430;
+    assert(NSMinX(MDCaretRect((id)client, NO)) == -430);
+    assert(NSMinX(MDCaretRect((id)client, YES)) == 1280);
+    client.relativeOnly = YES;
+    assert(NSMinX(MDCaretRect((id)client, YES)) == -430);
+
+    MDPage p = {.follow = true, .gap = 4};
+    for (int x = -1440; x <= 0; x += 1440) {
+        NSRect screen = NSMakeRect(x, 0, 1440, 800);
+        for (int width = 150; width <= 750; width += 150) {
+            NSSize size = NSMakeSize(width, 64);
+            for (int offset = 0; offset < 1440; offset += 31) {
+                for (int y = 0; y <= 780; y += 60) {
+                    NSRect caret = NSMakeRect(x + offset, y, 1, 18);
+                    NSRect popup = MDCandidateFrame(screen, caret, size, p);
+                    assert(NSContainsRect(screen, popup));
+                    assert(NSMinX(popup) == MIN(NSMinX(caret), NSMaxX(screen) - width));
+                    assert(y < 68 ? NSMinY(popup) == NSMaxY(caret) + 4 : NSMaxY(popup) == y - 4);
+                }
+            }
+        }
+    }
+    p.follow = false;
+    NSRect fixed = MDCandidateFrame(NSMakeRect(0, 0, 1440, 800), NSZeroRect, NSMakeSize(300, 62), p);
+    assert(NSMidX(fixed) == 720 && NSMinY(fixed) == 14);
+}
+
+static void testEmptyCandidates(void) {
+    NSSize limit = NSMakeSize(1040, 700);
+    for (int vertical = 0; vertical <= 1; vertical++) {
+        Session *s = md_sample(0, 14, vertical);
+        MDPanelView *v = [MDPanelView new];
+        for (const char *key = "wqv"; *key; key++) {
+            assert(md_key(s, *key, 0, 0) == MDReady);
+            md_accept(s);
+        }
+        assert(md_page(s).count == 5);
+        NSSize full = [v loadSession:s page:md_page(s) limit:limit previous:NSZeroSize];
+        v.frameSize = full;
+        NSArray *buttons = v.accessibilityChildren;
+        assert(buttons.count >= 5);
+        assert(md_key(s, 'x', 0, 0) == MDReady);
+        md_accept(s);
+        MDPage page = md_page(s);
+        assert(page.visible && !page.count && !page.pages);
+        NSSize empty = [v loadSession:s page:page limit:limit previous:full];
+        assert(empty.width >= full.width && empty.height == full.height);
+        assert(!v.accessibilityChildren.count && [v.accessibilityLabel containsString:@"wqvx"]);
+        assert(![buttons[0] accessibilityPerformPress] && !md_choose(s, 0));
+        assert(md_key(s, 0x7f, 8, 0) == MDReady);
+        md_accept(s);
+        assert(md_page(s).count == 5);
+        assert(NSEqualSizes(full, [v loadSession:s page:md_page(s) limit:limit previous:empty]));
+        assert(md_key(s, 27, 0, 0) == MDReady);
+        md_accept(s);
+        assert(!md_page(s).visible);
+        md_free(s);
+    }
 }
 
 // InputMethodKit supplies global coordinates. Exercise both sides of a
@@ -277,7 +367,7 @@ static void testAccessibility(void) {
     Session *s = md_sample(0, 14, false);
     assert(md_key(s, 'w', 0, 0) == MDReady);
     md_accept(s);
-    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640) previous:NSZeroSize];
     NSArray<NSAccessibilityElement *> *children = v.accessibilityChildren;
     assert(children.count == 7 && [v.accessibilityLabel containsString:@"w"]);
     assert([children[0].accessibilityLabel containsString:@"人"] && children[0].accessibilitySelected);
@@ -286,7 +376,7 @@ static void testAccessibility(void) {
     assert([children[6] accessibilityPerformPress] && choice == -3);
     assert(md_key(s, 'q', 0, 0) == MDReady);
     md_accept(s);
-    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640)];
+    v.frameSize = [v loadSession:s page:md_page(s) limit:NSMakeSize(1024, 640) previous:v.frame.size];
     assert(![children[1] accessibilityPerformPress] && choice == -3);
     MDStatusView *bar = [[MDStatusView alloc] initWithFrame:NSMakeRect(0, 0, 232, 36)];
     bar.activate = ^(NSUInteger n) {
@@ -333,7 +423,10 @@ static void benchmark(void) {
                             md_accept(s);
                             MDPage page = md_page(s);
                             if (draw && page.visible) {
-                                v.frameSize = [v loadSession:s page:page limit:NSMakeSize(1200, 650)];
+                                v.frameSize = [v loadSession:s
+                                                        page:page
+                                                       limit:NSMakeSize(1200, 650)
+                                                    previous:v.frame.size];
                                 [NSGraphicsContext saveGraphicsState];
                                 [v drawRect:v.bounds];
                                 [NSGraphicsContext restoreGraphicsState];
@@ -364,6 +457,8 @@ int main(int argc, const char **argv) {
             testMenu();
             testHover();
             testAccessibility();
+            testCandidatePlacement();
+            testEmptyCandidates();
             testStatusPlacement();
             puts("Native IMK composition and menu routing passed");
         }

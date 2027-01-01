@@ -103,6 +103,8 @@ extern "C" fn md_output(s: &Session, index: usize) -> Text {
 struct Measure {
     width: i32,
     height: i32,
+    previous_width: i32,
+    previous_height: i32,
     digit_width: i32,
     main_height: i32,
     digit_height: i32,
@@ -129,7 +131,8 @@ extern "C" fn md_layout(page: &Page, m: &Measure) -> Geometry {
         m.digit_width,
         m.main_height,
         m.digit_height,
-    );
+    )
+    .with_previous_size(m.previous_width, m.previous_height);
     let n = page.count.min(CAPACITY);
     let widths: [i32; CAPACITY] =
         std::array::from_fn(|i| metrics.item_width(m.words[i], m.hints[i]));
@@ -198,6 +201,8 @@ mod tests {
             let mut m = Measure {
                 width: 1024,
                 height: 700,
+                previous_width: 0,
+                previous_height: 0,
                 digit_width: 8,
                 main_height: 18,
                 digit_height: 14,

@@ -422,7 +422,7 @@ static MDButton *button(NSView<MDButtonOwner> *owner, NSInteger index, NSString 
     _measure.mainHeight = (int32_t)[_font run:@"中"].height;
     _measure.digitHeight = (int32_t)_labels[7].height;
 }
-- (NSSize)loadSession:(const Session *)session page:(MDPage)p limit:(NSSize)limit {
+- (NSSize)loadSession:(const Session *)session page:(MDPage)p limit:(NSSize)limit previous:(NSSize)previous {
     MDStyle style = MDTheme(p, self.effectiveAppearance);
     [self updateFonts:MDString(session, 22) page:p style:style];
     _page = p;
@@ -437,6 +437,8 @@ static MDButton *button(NSView<MDButtonOwner> *owner, NSInteger index, NSString 
     _counter = p.pages > 1 ? [_small run:[NSString stringWithFormat:@"%zu/%zu", p.page + 1, p.pages]] : nil;
     _measure.width = (int32_t)floor(limit.width);
     _measure.height = (int32_t)floor(limit.height);
+    _measure.previousWidth = (int32_t)previous.width;
+    _measure.previousHeight = (int32_t)previous.height;
     _measure.code = (int32_t)_code.width;
     _measure.tag = (int32_t)_mode.width;
     _measure.page = (int32_t)_counter.width;

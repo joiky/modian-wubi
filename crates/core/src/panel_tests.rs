@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn empty_page_keeps_one_blank_row_without_hit_targets() {
+    for dpi in [96, 144, 192] {
+        for vertical in [false, true] {
+            for compact in [false, true] {
+                let m = Metrics::new(14, compact, true, dpi, 8, 17, 14);
+                let empty = m.layout(960, 600, vertical, 45, 36, 0, &[]);
+                let one = m.layout(960, 600, vertical, 45, 36, 0, &[55]);
+                assert_eq!(empty.height, one.height);
+                assert!(empty.cells.iter().all(|cell| cell.is_empty()));
+                assert!(empty.page.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_page_reuses_only_the_previous_size_and_respects_the_screen() {
+    for vertical in [false, true] {
+        let m = Metrics::new(16, true, true, 96, 9, 20, 14);
+        let full = m.layout(900, 500, vertical, 32, 36, 30, &[250, 120, 80, 92, 132]);
+        let same = m.with_previous_size(full.width, full.height);
+        let empty = same.layout(900, 500, vertical, 40, 90, 0, &[]);
+        assert_eq!((empty.width, empty.height), (full.width, full.height));
+        assert!(empty.cells.iter().all(|cell| cell.is_empty()));
+        assert!(empty.page.is_empty());
+        assert!(empty.tag.right <= empty.width && empty.tag.left > empty.code.right);
+        let small = same.layout(200, 110, vertical, 48, 90, 0, &[]);
+        assert!(small.width <= 200 && small.height <= 110);
+        // A matching word resumes normal sizing immediately.
+        let next = same.layout(900, 500, vertical, 24, 32, 0, &[70]);
+        let fresh = m.layout(900, 500, vertical, 24, 32, 0, &[70]);
+        assert_eq!((next.width, next.height), (fresh.width, fresh.height));
+        assert_ne!((next.width, next.height), (empty.width, empty.height));
+    }
+}
+
+#[test]
 fn shared_candidate_geometry() {
     for dpi in [96, 120, 144, 192] {
         for size in [12, 14, 18, 24, 36] {

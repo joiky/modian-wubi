@@ -130,7 +130,24 @@ impl Panel {
         self.anchor.set(anchor);
         let fonts = Fonts::get(self.fonts.take(), e.options(), dpi(owner));
         self.fonts.replace(Some(fonts.clone()));
-        let frame = Frame::new(w, fonts, SERIAL.fetch_add(1, Ordering::Relaxed), anchor, e);
+        let previous = if e.page_items().is_empty() {
+            self.frame
+                .borrow()
+                .as_ref()
+                .filter(|frame| Rc::ptr_eq(&frame.fonts, &fonts))
+                .map(|frame| (frame.width, frame.height))
+                .unwrap_or_default()
+        } else {
+            (0, 0)
+        };
+        let frame = Frame::new(
+            w,
+            fonts,
+            SERIAL.fetch_add(1, Ordering::Relaxed),
+            anchor,
+            e,
+            previous,
+        );
         self.hover.set(None);
         self.frame.replace(Some(Rc::new(frame)));
     }

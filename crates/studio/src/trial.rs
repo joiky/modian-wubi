@@ -9,6 +9,7 @@ pub struct Trial {
     shift: bool,
     held: bool,
     last_digit: bool,
+    panel_size: (i32, i32),
 }
 impl Trial {
     pub fn new(data: &Data) -> Self {
@@ -21,6 +22,7 @@ impl Trial {
             shift: false,
             held: false,
             last_digit: false,
+            panel_size: (0, 0),
         }
     }
     #[cfg(feature = "visual-tests")]
@@ -32,6 +34,9 @@ impl Trial {
     fn apply(&mut self, key: Input) {
         self.last_digit = false;
         if let Some(result) = self.engine.feed(key) {
+            if !result.is_empty() || !self.engine.composing() {
+                self.panel_size = (0, 0);
+            }
             self.last_digit =
                 !self.engine.composing() && result.ends_with(modian_core::is_input_digit);
             self.text.push_str(&result);
@@ -356,7 +361,7 @@ impl App {
                         ui.label(note("空格确认首选，数字选词，退格修改编码，Esc 取消。"));
                         return None;
                     }
-                    let key = crate::candidates::trial(ui, &t.engine);
+                    let key = crate::candidates::trial(ui, &t.engine, &mut t.panel_size);
                     if t.engine.list().is_empty() {
                         ui.label(note("继续输入编码，或按退格修正。"));
                     }
@@ -385,6 +390,7 @@ impl App {
                         .clicked()
                     {
                         t.engine.cancel();
+                        t.panel_size = (0, 0);
                         t.chinese = true;
                         for c in code.chars() {
                             t.input(c)

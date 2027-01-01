@@ -121,9 +121,24 @@ pub struct Frame {
     page: String,
 }
 impl Frame {
-    pub fn new(w: HWND, fonts: Rc<Fonts>, generation: usize, anchor: Bounds, e: &Engine) -> Self {
+    pub fn new(
+        w: HWND,
+        fonts: Rc<Fonts>,
+        generation: usize,
+        anchor: Bounds,
+        e: &Engine,
+        previous: (i32, i32),
+    ) -> Self {
         let dc = unsafe { GetDC(w) };
-        let frame = Self::layout(dc, fonts, generation, work_area(anchor), e, high_contrast());
+        let frame = Self::layout(
+            dc,
+            fonts,
+            generation,
+            work_area(anchor),
+            e,
+            high_contrast(),
+            previous,
+        );
         unsafe {
             ReleaseDC(w, dc);
         }
@@ -137,6 +152,7 @@ impl Frame {
         work: Bounds,
         e: &Engine,
         contrast: bool,
+        previous: (i32, i32),
     ) -> Self {
         let o = e.options();
         let code = e.panel_code();
@@ -183,7 +199,7 @@ impl Frame {
                 area: Bounds::default(),
             });
         }
-        let layout = metrics.layout(
+        let layout = metrics.with_previous_size(previous.0, previous.1).layout(
             max_w,
             max_h,
             o.vertical,

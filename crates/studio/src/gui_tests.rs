@@ -536,6 +536,53 @@ fn home_controls_and_candidate_preview_track_draft() {
     }
 }
 #[test]
+fn trial_keeps_the_candidate_area_blank_until_backspace_restores_matches() {
+    fn frame(h: &Harness, code: &str) -> Rect {
+        let pos = h.position(code);
+        h.output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let Shape::Rect(r) = &shape.shape
+                    && r.stroke.width > 0.
+                    && r.rect.contains(pos)
+                {
+                    Some(r.rect)
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("candidate border")
+    }
+    for vertical in [false, true] {
+        let mut h = Harness::new(&test_dir(), vec2(960., 736.));
+        h.app.repo.draft.options.vertical = vertical;
+        h.click("输入试打");
+        h.paint(vec![Event::Text("wqv".into())]);
+        let full = frame(&h, "wqv");
+        h.paint(vec![Event::Text("x".into())]);
+        let empty = frame(&h, "wqvx");
+        assert_eq!(empty.left_top(), full.left_top());
+        assert_eq!(empty.height(), full.height());
+        assert!(empty.width() >= full.width());
+        let blank = empty.shrink(4.).with_min_y(empty.top() + 30.);
+        assert!(
+            !h.output
+                .shapes
+                .iter()
+                .any(|s| { matches!(&s.shape, Shape::Text(t) if blank.contains(t.pos)) })
+        );
+        h.click_at(blank.center());
+        h.position("wqvx");
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(frame(&h, "wqv"), full);
+        h.key(Key::Escape, Modifiers::NONE);
+        h.position("等待输入");
+    }
+}
+
+#[test]
 fn trial_anchors_choices_directly_below_code_and_backspace_only_edits_preedit() {
     let dir = test_dir();
     let mut h = Harness::new(&dir, vec2(960., 736.));

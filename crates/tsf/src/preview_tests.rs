@@ -140,7 +140,15 @@ fn has_color(pixels: &[u8], width: i32, area: Bounds, rgb: u32) -> bool {
 fn layout(dc: HDC, engine: &Engine, dpi: i32) -> Frame {
     let o = engine.options();
     let fonts = Fonts::get(None, o, dpi);
-    let frame = Frame::layout(dc, fonts, 1, rect(0, 0, WIDTH, HEIGHT), engine, false);
+    let frame = Frame::layout(
+        dc,
+        fonts,
+        1,
+        rect(0, 0, WIDTH, HEIGHT),
+        engine,
+        false,
+        (0, 0),
+    );
     let case = format!(
         "{} skin={} theme={} dpi={dpi}",
         engine.code(),
@@ -196,6 +204,38 @@ fn layout(dc: HDC, engine: &Engine, dpi: i32) -> Frame {
     assert_eq!(frame.hit(-1, -1), None);
     assert_eq!(frame.hit(frame.width, frame.height), None);
     frame
+}
+
+#[test]
+fn empty_page_keeps_the_frame_but_drops_the_previous_hit_targets() {
+    let canvas = Canvas::new();
+    for vertical in [false, true] {
+        let mut engine = sample(
+            Options {
+                vertical,
+                ..Options::default()
+            },
+            "wqv",
+        );
+        let full = layout(canvas.dc, &engine, 96);
+        engine.feed('x'.into());
+        assert!(engine.composing() && engine.page_items().is_empty());
+        let empty = Frame::layout(
+            canvas.dc,
+            full.fonts.clone(),
+            2,
+            full.work,
+            &engine,
+            false,
+            (full.width, full.height),
+        );
+        assert!(empty.width >= full.width);
+        assert_eq!(empty.height, full.height);
+        assert!(empty.items.is_empty());
+        for item in &full.items {
+            assert_eq!(empty.hit(item.area.left + 1, item.area.top + 1), None);
+        }
+    }
 }
 
 #[test]
@@ -386,7 +426,7 @@ fn narrow_high_contrast_panel_preserves_the_selection() {
             .unwrap();
         engine.feed(Key::Select(index));
         let fonts = Fonts::get(None, engine.options(), DPI);
-        let frame = Frame::layout(canvas.dc, fonts, 1, work, &engine, true);
+        let frame = Frame::layout(canvas.dc, fonts, 1, work, &engine, true, (0, 0));
         let bounds = rect(0, 0, frame.width, frame.height);
         assert!(contains(work, bounds));
         for item in &frame.items {
